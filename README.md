@@ -45,7 +45,7 @@ It has the V4-R8's 8 MB of PSRAM, so its build turns on what the PSRAM makes roo
 | GND | | VGA pins 5, 6, 7, 8, 10 |
 | D7 | 44 | microSD CS |
 | D8 / D9 / D10 | 7 / 8 / 9 | microSD CLK / MISO / MOSI (shared with the Wio-SX1262) |
-| D4 / D5 | 5 / 6 | optional 4-pin OLED (SSD1306 128x64): SDA / SCL |
+| D4 / D5 | 5 / 6 | optional 4-pin OLED (SSD1306 128x64): SDA / SCL ([bi-color screen diagram](docs/oled-bicolor-tidypro-xiao.png)) |
 | Wio-SX1262 button | 21 | PRG (the XIAO's BOOT button works too) |
 | Wio-SX1262 | 41 / 42 / 40 / 39 / 38 | NSS / RESET / BUSY / DIO1 / RX enable (on the board-to-board connector) |
 
