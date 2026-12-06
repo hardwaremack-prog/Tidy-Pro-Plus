@@ -1707,8 +1707,8 @@ public:
 class TestSignalApp : public AppFrame {
 public:
   static AppFrame * inst;
-  uiButton * sendTab, * hearTab, * goBtn, * freqBtn[4], * bwBtn, * patBtn, * pwrBtn, * evBtn;
-  uiLabel * freqL, * big, * line2, * line3, * note, * patL, * pwrL, * evL;
+  uiButton * sendTab, * hearTab, * goBtn, * freqBtn[4], * bwBtn, * patBtn, * pwrBtn, * evBtn, * stepBtn;
+  uiLabel * freqL, * big, * line2, * line3, * note, * patL, * pwrL, * evL, * stepL;
   TestRssiChart * chart;
   bool hearing = false;
   uint32_t startedAt = 0;
@@ -1735,7 +1735,10 @@ public:
     y += 28;
     patL = label("Pattern", cx, y + 4, 80, 16);
     patBtn = button("", cx + 84, y, 170);
-    patBtn->onClick = [this]() { rf::gTestCfg.pattern = (rf::gTestCfg.pattern + 1) % 3; changed(); };
+    patBtn->onClick = [this]() { rf::gTestCfg.pattern = (rf::gTestCfg.pattern + 1) % 4; changed(); };
+    stepL = label("Step", cx + 262, y + 4, 40, 16);
+    stepBtn = button("", cx + 304, y, 70);
+    stepBtn->onClick = [this]() { int & s = rf::gTestCfg.stepCh; s = s == 1 ? 4 : s == 4 ? 10 : 1; changed(); };
     y += 28;
     pwrL = label("Power", cx, y + 4, 80, 16);
     pwrBtn = button("", cx + 84, y, 170);
@@ -1764,6 +1767,7 @@ public:
     hearing = h;
     for (auto bt : { sendTab, hearTab }) { bool on = (bt == hearTab) == h; bt->buttonStyle().backgroundColor = on ? T.accent : T.face; bt->buttonStyle().textColor = on ? T.accentText : T.text; bt->repaint(); }
     for (auto c : std::initializer_list<uiWindow *>{ patBtn, pwrBtn, evBtn, patL, pwrL, evL }) gApp->showWindow(c, !h);
+    showStep();
     gApp->showWindow(chart, h);
     note->setText(h ? "Set the same frequency and width as the board that's sending (on one frequency).\nMissed packets show as red lines in the graph."
                     : "Another board hears it in Band Watch, RF Sweep, Meter Traffic, or Test Signal > Hear.\nSending stops by itself after 10 minutes.");
@@ -1782,12 +1786,15 @@ public:
     char b[64];
     snprintf(b, sizeof(b), "%.1f MHz", rf::chFreq(rf::gTestCfg.ch)); freqL->setText(b); freqL->repaint();
     bwBtn->setText(rf::gTestCfg.bwKHz == 500 ? "500 kHz wide" : "125 kHz wide"); bwBtn->repaint();
-    static const char * pn[3] = { "One frequency", "Hop around the band", "Step up the band" };
+    static const char * pn[4] = { "One frequency", "Hop around the band", "Step up the band", "Up and down the band" };
     patBtn->setText(pn[rf::gTestCfg.pattern]); patBtn->repaint();
+    stepBtn->setText(rf::gTestCfg.stepCh == 1 ? "0.2 MHz" : rf::gTestCfg.stepCh == 4 ? "0.8 MHz" : "2 MHz"); stepBtn->repaint();
+    showStep();
     int o = rf::gTestCfg.outDbm, lo = rf::testOutMin(), hi = rf::testOutMax();
     snprintf(b, sizeof(b), "%s  ~%d dBm", o <= lo ? "Low" : o >= hi ? "High" : "Medium", o); pwrBtn->setText(b); pwrBtn->repaint();
     snprintf(b, sizeof(b), "%g s", rf::gTestCfg.everyMs / 1000.0); evBtn->setText(b); evBtn->repaint();
   }
+  void showStep() { bool on = !hearing && rf::gTestCfg.pattern >= 2; gApp->showWindow(stepBtn, on); gApp->showWindow(stepL, on); }
   void startStop() {
     if (running()) { rf::setMode(rf::Mode::Off); tick(); return; }
     if (!rfNeedRadio("Test Signal")) return;

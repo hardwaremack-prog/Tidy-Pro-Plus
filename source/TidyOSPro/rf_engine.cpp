@@ -362,14 +362,19 @@ static void doTestTx()
 {
   uint32_t gen = s_testGen; TestCfg c = gTestCfg;
   if (!toTestLoRa(c, c.ch)) { s_want = Mode::Off; return; }
-  int ch = c.ch, step = 0;
+  int ch = c.ch, step = 0, dir = 1, st = c.stepCh < 1 ? 1 : c.stepCh;
   uint16_t id = (uint16_t)(ESP.getEfuseMac() >> 32);
   uint32_t next = millis();
   while (s_want == Mode::TestTx && s_testGen == gen) {
     if ((int32_t)(millis() - next) < 0) { vTaskDelay(pdMS_TO_TICKS(5)); continue; }
     next += c.everyMs; if ((int32_t)(millis() - next) > 0) next = millis() + c.everyMs;
     if (c.pattern == 1) ch = esp_random() % NCH;               // hop: anywhere in the band
-    else if (c.pattern == 2) { ch = step; step = (step + 4) % NCH; }   // step up the band, 0.8 MHz at a time
+    else if (c.pattern == 2) { ch = step; step += st; if (step >= NCH) step = 0; }   // step up the band, then start again at the bottom
+    else if (c.pattern == 3) {                                  // up the band, then back down it
+      ch = step;
+      if (step + dir * st >= NCH || step + dir * st < 0) dir = -dir;
+      step += dir * st;
+    }
     if (c.pattern) s_radio->setFrequency(chFreq(ch));
     uint32_t seq;
     { std::lock_guard<std::mutex> lk(gMx); seq = gTest.sent + 1; }

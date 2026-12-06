@@ -86,7 +86,8 @@ struct TestCfg {
   int ch = 64;                  // the channel (fixed pattern; and what the receiver listens on)
   int bwKHz = 500;              // 500 or 125
   int outDbm = 2;               // roughly what leaves the antenna connector
-  int pattern = 0;              // 0 one frequency, 1 hop around the band, 2 step up the band
+  int pattern = 0;              // 0 one frequency, 1 hop around the band, 2 step up the band, 3 up and down the band
+  int stepCh = 4;               // steps (2, 3): channels of 200 kHz at a time (1, 4 or 10)
   int everyMs = 1000;
 };
 struct TestPkt { uint32_t seq; uint32_t atMs; int8_t rssi; int8_t snr; uint8_t ch; int8_t txDbm; };
