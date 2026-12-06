@@ -68,7 +68,7 @@ for b in ('v4', 'v4-r8', 'v3', 'xiao'):
 out['apps'] = [
   # field tools
   ('RF Sweep', 0, 'field', 0, 0), ('Meter Traffic', 1, 'field', 0, 0), ('Site Survey', 2, 'field', 0, 0),
-  ('RF Exposure', 3, 'field', 0, 0), ('GPS', 4, 'field', 0, 0), ('Clone', 5, 'field', 0, 0), ('Wi-Fi Scan', 6, 'field', 0, 0),
+  ('RF Exposure', 3, 'field', 0, 0), ('Band Watch', 32, 'field', 0, 0), ('GPS', 4, 'field', 0, 0), ('Clone', 5, 'field', 0, 0), ('Wi-Fi Scan', 6, 'field', 0, 0),
   # everyday TidyOS apps that are in both builds
   ('Tidy', 9, 'core', 0, 0), ('Neat', 10, 'core', 0, 0), ('Files', 11, 'core', 0, 0), ('Calculator', 12, 'core', 0, 0),
   ('Messages', 14, 'core', 0, 0), ('Clock', 15, 'core', 0, 0), ('Nic Sweep', 7, 'core', 0, 0),

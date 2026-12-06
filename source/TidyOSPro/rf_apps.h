@@ -1107,6 +1107,562 @@ public:
 AppFrame * ExposureCalcApp::inst = nullptr;
 void openExposureCalc() { if (!ExposureCalcApp::inst) new ExposureCalcApp(); ExposureCalcApp::inst->open(); }
 
+// ====================================================================== Band Watch (900 MHz activity monitor)
+// Two windows that work together:
+//   Band Watch   how busy the whole 902-928 MHz band has been: a history graph (share of the time something was
+//                on the air, plus the strongest signal) going back up to 24 hours, and a "where in the band"
+//                history underneath (time down, frequency across, colour = how strong).
+//   Band Hits    every signal it picked up: its frequency, how strong it was (dBm, a bar, and how far above the
+//                noise), how wide and when - newest first, or the busiest frequencies. Click one, then Listen.
+// It uses the same sweep as RF Sweep / RF Exposure (they can run at the same time). The sweep notes every run of
+// channels that beat noise + threshold (rf::Hit); Band Watch reads those once a second. Keep it open (minimised
+// is fine) and it keeps recording; closing Band Watch ends the recording.
+struct BandPt { uint16_t occ; int8_t peak; uint8_t hits; };          // a second: occ in 0.01 %, peak dBm (-128 none)
+struct BandMinPt { uint16_t occ; int8_t peak; uint8_t pad; uint16_t hits; };   // a minute
+struct BandRow { uint32_t epoch, ms; uint8_t ch, width; int8_t peak, noise; };
+struct BandChan { uint32_t count, lastEpoch, lastMs; int8_t best; };
+
+struct BandData {
+  int SEC = 900, MINS = 1440, HROWS = 60, RECENT = 200;      // smaller without PSRAM (the V3)
+  BandPt * sec = nullptr; int secHead = 0, secN = 0;
+  BandMinPt * mins = nullptr; int minHead = 0, minN = 0;
+  uint32_t curOcc = 0; int curN = 0; int8_t curPeak = -128; uint32_t curHits = 0;
+  int8_t * heat = nullptr; int heatHead = 0, heatN = 0; int8_t heatCur[rf::NCH]; int rowS = 10, rowAge = 0;
+  BandRow * recent = nullptr; int recHead = 0, recN = 0;
+  BandChan chan[rf::NCH];
+  uint32_t total = 0, startMs = 0, lastSeq = 0; bool seqInit = false;
+  float noise = -120, occNow = 0; int perMin = 0; uint32_t minuteHits[60] = {0}; int mhHead = 0;
+  int lastCh = -1; uint32_t lastSeenMs = 0;
+  FILE * log = nullptr; std::string logPath;
+
+  static void * grab(size_t n) { void * p = heap_caps_calloc(1, n, MALLOC_CAP_SPIRAM); return p ? p : calloc(1, n); }
+  bool alloc() {
+    if (!psramFound()) { SEC = 300; MINS = 360; HROWS = 24; RECENT = 60; }
+    sec = (BandPt *)grab(sizeof(BandPt) * SEC); mins = (BandMinPt *)grab(sizeof(BandMinPt) * MINS);
+    heat = (int8_t *)grab(HROWS * rf::NCH); recent = (BandRow *)grab(sizeof(BandRow) * RECENT);
+    clear();
+    return sec && mins && heat && recent;
+  }
+  void release() { if (log) { fclose(log); log = nullptr; } free(sec); free(mins); free(heat); free(recent); sec = nullptr; mins = nullptr; heat = nullptr; recent = nullptr; }
+  void clearHeat() { if (heat) memset(heat, -128, HROWS * rf::NCH); memset(heatCur, -128, sizeof(heatCur)); heatHead = heatN = 0; rowAge = 0; }
+  void clear() {
+    secHead = secN = minHead = minN = 0; curOcc = 0; curN = 0; curPeak = -128; curHits = 0;
+    clearHeat(); recHead = recN = 0; total = 0; startMs = millis(); perMin = 0; memset(minuteHits, 0, sizeof(minuteHits)); mhHead = 0;
+    for (auto & c : chan) { c.count = 0; c.lastEpoch = c.lastMs = 0; c.best = -128; }
+    lastCh = -1; occNow = 0;
+  }
+  int8_t heatAt(int k, int c) const { return heat[((heatHead - 1 - k + HROWS * 2) % HROWS) * rf::NCH + c]; }   // k rows back
+  const BandRow & rec(int k) const { return recent[(recHead - 1 - k + RECENT * 2) % RECENT]; }              // k back
+};
+static BandData * s_band = nullptr;
+
+static void bandFmtTime(char * b, size_t n, uint32_t epoch, uint32_t ms)
+{
+  if (epoch) { time_t t = epoch; struct tm tmv; localtime_r(&t, &tmv); strftime(b, n, "%H:%M:%S", &tmv); return; }
+  uint32_t s = (millis() - ms) / 1000;
+  if (s < 60) snprintf(b, n, "%us ago", (unsigned)s); else snprintf(b, n, "%um ago", (unsigned)(s / 60));
+}
+static void bandBar(Canvas * cv, int x, int y, int w, int h, float dbm)
+{
+  float v = (dbm + 125) / 100.0f; v = v < 0 ? 0 : v > 1 ? 1 : v;
+  cv->setPenColor(T.shadow); cv->setBrushColor(T.win); cv->drawRectangle(x, y, x + w - 1, y + h - 1);
+  int segs = 10, sw = (w - 2) / segs;
+  for (int i = 0; i < segs; ++i) {
+    if ((i + 0.5f) / segs > v) break;
+    cv->setBrushColor(rfHeat((float)i / (segs - 1)));
+    cv->fillRectangle(x + 1 + i * sw, y + 1, x + i * sw + sw - 1, y + h - 2);
+  }
+}
+
+// activity over time: bars = share of the time the band was busy (log scale), black line = strongest signal (dBm)
+class BandChart : public uiControl {
+public:
+  int spanS = 900;
+  BandChart(uiWindow * p, Point pos, Size sz) : uiControl(p, pos, sz, true, 0) {
+    windowStyle().borderSize = 1; windowStyle().borderColor = T.shadow; windowStyle().activeBorderColor = T.shadow; setFocusIndex(-1);
+  }
+  void processEvent(uiEvent * e) override {
+    uiControl::processEvent(e);
+    if (e->id != UIEVT_PAINT) return;
+    Rect r = clientRect(uiOrigin::Window);
+    beginPaint(e, r);
+    auto cv = canvas();
+    cv->setBrushColor(T.win); cv->fillRectangle(r.X1, r.Y1, r.X2, r.Y2);
+    BandData * d = s_band; if (!d || !d->sec) return;
+    int gx = r.X1 + 40, gw = r.width() - 40 - 34, gy = r.Y1 + 3, gh = r.height() - 17;
+    auto Yo = [&](float pct) { float v = pct > 0 ? (log10f(pct) + 2) / 4 : 0; v = v < 0 ? 0 : v > 1 ? 1 : v; return gy + gh - 1 - (int)(v * (gh - 1)); };  // 0.01 .. 100 %
+    auto Yd = [&](float dbm) { float v = (dbm + 125) / 100; v = v < 0 ? 0 : v > 1 ? 1 : v; return gy + gh - 1 - (int)(v * (gh - 1)); };       // -125 .. -25 dBm
+    char b[24];
+    static const char * pl[] = { "0.1%", "1%", "10%", "100%" };
+    for (int k = 0; k < 4; ++k) {
+      int y = Yo(powf(10, k - 1)); cv->setPenColor(T.face); cv->drawLine(gx, y, gx + gw - 1, y);
+      cv->setPenColor(T.text); cv->setBrushColor(T.win); cv->drawText(&FONT_std_12, r.X1 + 2, y - 6, pl[k]);
+    }
+    for (int dB = -120; dB <= -40; dB += 40) { snprintf(b, sizeof(b), "%d", dB); cv->drawText(&FONT_std_12, gx + gw + 3, Yd(dB) - 6, b); }
+    bool bySec = spanS <= 900;
+    int unit = bySec ? 1 : 60, n = spanS / unit, have = bySec ? d->secN : d->minN;
+    // time axis
+    for (int k = 0; k <= 4; ++k) {
+      int x = gx + k * (gw - 1) / 4, s = spanS - k * spanS / 4;
+      if (k == 4) snprintf(b, sizeof(b), "now");
+      else if (s >= 7200) snprintf(b, sizeof(b), "-%dh", s / 3600);
+      else if (s >= 120) snprintf(b, sizeof(b), "-%dm", s / 60);
+      else snprintf(b, sizeof(b), "-%ds", s);
+      cv->drawText(&FONT_std_12, k == 4 ? x - 18 : k == 0 ? x : x - 12, gy + gh + 2, b);
+    }
+    if (!have) { cv->drawText(&FONT_std_12, gx + gw / 2 - 120, gy + gh / 2 - 6, bySec ? "Listening... the first second is on its way." : "A bar a minute here: the first one comes after a minute."); return; }
+    int px = -1, py = 0;
+    for (int x = 0; x < gw; ++x) {
+      int a = n - 1 - (int)((long)x * n / gw), bEnd = n - 1 - (int)((long)(x + 1) * n / gw);
+      if (bEnd < -1) bEnd = -1;
+      uint16_t occ = 0; int8_t pk = -128; bool any = false;
+      for (int k = a; k > bEnd; --k) {
+        if (k >= have || k < 0) continue;
+        any = true;
+        if (bySec) { const BandPt & p = d->sec[(d->secHead - 1 - k + d->SEC * 2) % d->SEC]; if (p.occ > occ) occ = p.occ; if (p.peak > pk) pk = p.peak; }
+        else { const BandMinPt & p = d->mins[(d->minHead - 1 - k + d->MINS * 2) % d->MINS]; if (p.occ > occ) occ = p.occ; if (p.peak > pk) pk = p.peak; }
+      }
+      if (!any) { px = -1; continue; }
+      float pct = occ / 100.0f;
+      if (occ) {
+        float t = (log10f(pct) + 2) / 4;
+        cv->setPenColor(rfHeat(t < 0 ? 0 : t));
+        cv->drawLine(gx + x, gy + gh - 1, gx + x, Yo(pct));
+      }
+      if (pk > -128) {
+        int y = Yd(pk);
+        cv->setPenColor(T.text);
+        if (px >= 0 && gx + x - px <= 3) cv->drawLine(px, py, gx + x, y); else cv->drawLine(gx + x, y, gx + x, y);
+        px = gx + x; py = y;
+      } else px = -1;
+    }
+  }
+};
+
+// where in the band, over time: a row per 10 s / 1 min / 5 min (newest on top), a column per 200 kHz channel
+class BandHeat : public uiControl {
+public:
+  int sel = -1;
+  std::function<void(int)> onPick;
+  BandHeat(uiWindow * p, Point pos, Size sz) : uiControl(p, pos, sz, true, 0) {
+    windowStyle().borderSize = 1; windowStyle().borderColor = T.shadow; windowStyle().activeBorderColor = T.shadow; setFocusIndex(-1);
+  }
+  void processEvent(uiEvent * e) override {
+    uiControl::processEvent(e);
+    if (e->id == UIEVT_MOUSEBUTTONDOWN) {
+      Rect r = clientRect(uiOrigin::Window);
+      int x = e->params.mouse.status.X - r.X1 - 40, w = r.width() - 40 - 34;
+      if (x >= 0 && x < w) { sel = x * rf::NCH / w; repaint(); if (onPick) onPick(sel); }
+      return;
+    }
+    if (e->id != UIEVT_PAINT) return;
+    Rect r = clientRect(uiOrigin::Window);
+    beginPaint(e, r);
+    auto cv = canvas();
+    cv->setBrushColor(T.win); cv->fillRectangle(r.X1, r.Y1, r.X2, r.Y2);
+    BandData * d = s_band; if (!d || !d->heat) return;
+    int gx = r.X1 + 40, gw = r.width() - 40 - 34, gy = r.Y1 + 2, gh = r.height() - 16;
+    auto X = [&](int ch) { return gx + ch * gw / rf::NCH; };
+    int rows = d->HROWS + 1, rowH = imax(1, gh / rows);
+    rows = imin(rows, gh / rowH);
+    char b[24];
+    // the left: how long ago each band of rows is
+    cv->setPenColor(T.text); cv->setBrushColor(T.win);
+    cv->drawText(&FONT_std_12, r.X1 + 2, gy, "now");
+    for (int k = 15; k < rows; k += 15) {
+      int s = k * d->rowS;
+      if (s >= 60) snprintf(b, sizeof(b), "-%dm", s / 60); else snprintf(b, sizeof(b), "-%ds", s);
+      int y = gy + k * rowH; cv->drawText(&FONT_std_12, r.X1 + 2, y - 6, b);
+      cv->setPenColor(T.face); cv->drawLine(gx, y, gx + gw - 1, y); cv->setPenColor(T.text);
+    }
+    float nz = d->noise;
+    for (int k = 0; k < rows; ++k) {
+      int y = gy + k * rowH;
+      if (k > d->heatN) break;
+      for (int c = 0; c < rf::NCH; ++c) {
+        int8_t v = k == 0 ? d->heatCur[c] : d->heatAt(k - 1, c);
+        if (v == -128) continue;
+        float t = (v - nz) / 50.0f;                // 0 = at the noise floor, 1 = 50 dB above it
+        cv->setBrushColor(rfHeat(t < 0 ? 0 : t));
+        int x1 = X(c), x2 = imax(x1, X(c + 1) - 1);
+        cv->fillRectangle(x1, y, x2, y + rowH - 1);
+      }
+    }
+    cv->setPenColor(T.text); cv->setBrushColor(T.win);
+    for (int f = 905; f <= 925; f += 5) { int x = gx + (int)((f - rf::F0) / (rf::STEP * rf::NCH) * gw); snprintf(b, sizeof(b), "%d", f); cv->drawText(&FONT_std_12, x - 9, gy + gh + 2, b); }
+    cv->drawText(&FONT_std_12, gx + gw + 3, gy + gh + 2, "MHz");
+    if (sel >= 0) { cv->setPenColor(RF_RED); int x = (X(sel) + X(sel + 1)) / 2; cv->drawLine(x, gy, x, gy + gh - 1); }
+  }
+};
+
+void openBandHits();
+void bandHitsRefresh();
+void bandHitsClose();
+
+class BandWatchApp : public AppFrame {
+public:
+  static AppFrame * inst;
+  BandChart * chart; BandHeat * heatV;
+  uiButton * runBtn, * spanBtn, * rowBtn;
+  uiLabel * big, * hdr1, * hdr2, * st;
+  double prevBusy = 0, prevSamp = 0; bool havePrev = false;
+  rf::Hit got[rf::HIT_RING];       // the hits picked up this second (here, not on the UI task's stack)
+
+  BandWatchApp() : AppFrame("Band Watch  902-928 MHz activity", Point(4, 2), Size(632, 274), &inst) {
+    s_band = new BandData();
+    if (!s_band->alloc()) { s_band->release(); delete s_band; s_band = nullptr; }
+    runBtn = button("Stop", cx, cy, 56);
+    runBtn->onClick = [this]() { toggle(); };
+    button("Reset", cx + 60, cy, 52)->onClick = [this]() { if (s_band) s_band->clear(); havePrev = false; repaintAll(); };
+    spanBtn = button("15 min", cx + 116, cy, 60);
+    spanBtn->onClick = [this]() { cycleSpan(); };
+    rowBtn = button("Rows 10 s", cx + 180, cy, 76);
+    rowBtn->onClick = [this]() { cycleRows(); };
+    button("Signals window", cx + 260, cy, 112)->onClick = []() { openBandHits(); };
+    button("Listen", cx + 376, cy, 56)->onClick = [this]() { listen(); };
+    st = label("", cx + 438, cy + 4, 180, 16); st->labelStyle().textFont = &FONT_std_12;
+    big = label("", cx, cy + 26, 618, 18); big->labelStyle().textFont = &FONT_std_14;
+    hdr1 = label("", cx, cy + 46, 618, 14); hdr1->labelStyle().textFont = &FONT_std_12;
+    chart = new BandChart(this, Point(cx, cy + 60), Size(618, 80));
+    hdr2 = label("", cx, cy + 142, 618, 14); hdr2->labelStyle().textFont = &FONT_std_12;
+    heatV = new BandHeat(this, Point(cx, cy + 156), Size(618, imax(50, 274 - cy - 156 - 6)));
+    heatV->onPick = [this](int ch) { char b[48]; snprintf(b, sizeof(b), "%.1f MHz picked: Listen", rf::chFreq(ch)); st->setText(b); st->repaint(); };
+    if (!s_band) { big->setText("Not enough memory for Band Watch - close an app and try again."); return; }
+    showHdrs();
+    if ((rf::mode() == rf::Mode::Off || rf::mode() == rf::Mode::Mesh) && rf::wake()) rf::setMode(rf::Mode::Sweep);
+    tick();
+    startTimer(1000);
+    onTimer = [this](uiTimerHandle) { tick(); };
+    openBandHits();
+  }
+  void onClosing() override {
+    bandHitsClose();
+    if (s_band) { s_band->release(); delete s_band; s_band = nullptr; }
+  }
+  void repaintAll() { chart->repaint(); heatV->repaint(); bandHitsRefresh(); }
+  void toggle() {
+    if (!rfNeedRadio("Band Watch")) return;
+    rf::setMode(rf::mode() == rf::Mode::Sweep ? rf::Mode::Off : rf::Mode::Sweep);
+    havePrev = false; showButtons();
+  }
+  void listen() {
+    int ch = heatV->sel >= 0 ? heatV->sel : s_band && s_band->lastCh >= 0 ? s_band->lastCh : 64;
+    if (!rfNeedRadio("Band Watch")) return;
+    rf::setMode(rf::Mode::Listen, ch);
+    openMeterTraffic();
+  }
+  void cycleSpan() {
+    static const int sp[] = { 120, 900, 3600, 6 * 3600, 24 * 3600 };
+    static const char * nm[] = { "2 min", "15 min", "1 hour", "6 hours", "24 hours" };
+    int i = 0; while (i < 5 && sp[i] != chart->spanS) ++i;
+    i = (i + 1) % 5;
+    if (s_band && !psramFound() && sp[i] > 6 * 3600) i = 0;          // the V3 keeps 6 hours
+    chart->spanS = sp[i]; spanBtn->setText(nm[i]); spanBtn->repaint(); showHdrs(); chart->repaint();
+  }
+  void cycleRows() {
+    if (!s_band) return;
+    s_band->rowS = s_band->rowS == 10 ? 60 : s_band->rowS == 60 ? 300 : 10;
+    s_band->clearHeat();
+    rowBtn->setText(s_band->rowS == 10 ? "Rows 10 s" : s_band->rowS == 60 ? "Rows 1 min" : "Rows 5 min");
+    rowBtn->repaint(); showHdrs(); heatV->repaint();
+  }
+  void showHdrs() {
+    char b[200];
+    const char * sp = chart->spanS == 120 ? "2 minutes" : chart->spanS == 900 ? "15 minutes" : chart->spanS == 3600 ? "hour" : chart->spanS == 21600 ? "6 hours" : "24 hours";
+    snprintf(b, sizeof(b), "Whole band, last %s: bars = share of the time something was sending (left), black = strongest signal, dBm (right)", sp);
+    hdr1->setText(b); hdr1->repaint();
+    if (s_band) {
+      int s = s_band->rowS * s_band->HROWS; char all[16];
+      if (s >= 3600) snprintf(all, sizeof(all), "%d hour%s", s / 3600, s >= 7200 ? "s" : ""); else snprintf(all, sizeof(all), "%d min", s / 60);
+      snprintf(b, sizeof(b), "Where in the band: a row per %s, newest on top (%s in all). Blue = faint, red = strong. Click a column to pick it.",
+               s_band->rowS == 10 ? "10 s" : s_band->rowS == 60 ? "minute" : "5 minutes", all);
+      hdr2->setText(b); hdr2->repaint();
+    }
+  }
+  void showButtons() {
+    bool on = rf::mode() == rf::Mode::Sweep;
+    runBtn->setText(on ? "Stop" : "Start");
+    runBtn->buttonStyle().backgroundColor = on ? T.accent : T.face;
+    runBtn->buttonStyle().textColor = on ? T.accentText : T.text;
+    runBtn->repaint();
+  }
+  void tick() {
+    showButtons();
+    BandData * d = s_band;
+    if (!d) return;
+    if (!rf::gSpec) { big->setText(rf::lastError()); big->repaint(); return; }
+    bool sweeping = rf::mode() == rf::Mode::Sweep;
+    double busy = 0, samp = 0; float nf; uint32_t seq;
+    int ng = 0;
+    {
+      std::lock_guard<std::mutex> lk(rf::gMx);
+      for (int c = 0; c < rf::NCH; ++c) { busy += rf::gSpec->busy[c]; samp += rf::gSpec->samples[c]; }
+      nf = rf::gSpec->noiseFloor; seq = rf::gSpec->hitSeq;
+      if (!d->seqInit) { d->lastSeq = seq; d->seqInit = true; }
+      if (seq - d->lastSeq > (uint32_t)rf::HIT_RING) d->lastSeq = seq - rf::HIT_RING;   // fell behind: keep what's still there
+      for (; d->lastSeq != seq; ++d->lastSeq) got[ng++] = rf::gSpec->hits[d->lastSeq % rf::HIT_RING];
+    }
+    if (!sweeping) {
+      havePrev = false;
+      big->setText(rf::mode() == rf::Mode::Listen ? "The radio is listening to one channel (Meter Traffic). Press Start to watch the whole band again."
+                                                  : "Stopped. Press Start to watch the band.");
+      big->repaint();
+      return;
+    }
+    if (!havePrev || samp < prevSamp) { prevBusy = busy; prevSamp = samp; havePrev = true; return; }
+    double dS = samp - prevSamp, dB = busy - prevBusy;
+    prevBusy = busy; prevSamp = samp;
+    if (dS <= 0) return;                                  // no sweep finished this second
+    d->noise = nf;
+    float occ = (float)(dB / dS);                          // share of samples above noise + threshold
+    d->occNow = occ;
+    int8_t pk = -128;
+    for (int i = 0; i < ng; ++i) {
+      const rf::Hit & h = got[i];
+      if (h.peakDbm > pk) pk = h.peakDbm;
+      BandRow & r = d->recent[d->recHead]; r.epoch = h.epoch; r.ms = h.atMs; r.ch = h.ch; r.width = h.width; r.peak = h.peakDbm; r.noise = h.noiseDbm;
+      d->recHead = (d->recHead + 1) % d->RECENT; if (d->recN < d->RECENT) d->recN++;
+      BandChan & c = d->chan[h.ch]; c.count++; c.lastEpoch = h.epoch; c.lastMs = h.atMs; if (h.peakDbm > c.best) c.best = h.peakDbm;
+      for (int k = h.lo; k < h.lo + h.width && k < rf::NCH; ++k) if (h.peakDbm > d->heatCur[k]) d->heatCur[k] = h.peakDbm;
+      d->lastCh = h.ch; d->lastSeenMs = h.atMs; d->total++;
+      if (d->log) {
+        char ts[24]; bandFmtTime(ts, sizeof(ts), h.epoch, h.atMs);
+        fprintf(d->log, "%s,%.1f,%d,%d,%d,%d\n", ts, rf::chFreq(h.ch), h.peakDbm, h.peakDbm - h.noiseDbm, h.width * 200, h.noiseDbm);
+      }
+    }
+    if (d->log && ng) fflush(d->log);
+    // this second
+    BandPt & p = d->sec[d->secHead];
+    p.occ = (uint16_t)fminf(10000, occ * 10000 + 0.5f); p.peak = pk; p.hits = (uint8_t)imin(255, ng);
+    d->secHead = (d->secHead + 1) % d->SEC; if (d->secN < d->SEC) d->secN++;
+    // signals in the last minute
+    d->minuteHits[d->mhHead] = ng; d->mhHead = (d->mhHead + 1) % 60;
+    d->perMin = 0; for (auto v : d->minuteHits) d->perMin += v;
+    // this minute
+    d->curOcc += p.occ; d->curN++; if (pk > d->curPeak) d->curPeak = pk; d->curHits += ng;
+    if (d->curN >= 60) {
+      BandMinPt & m = d->mins[d->minHead];
+      m.occ = (uint16_t)(d->curOcc / d->curN); m.peak = d->curPeak; m.hits = (uint16_t)imin(65535, (int)d->curHits);
+      d->minHead = (d->minHead + 1) % d->MINS; if (d->minN < d->MINS) d->minN++;
+      d->curOcc = 0; d->curN = 0; d->curPeak = -128; d->curHits = 0;
+    }
+    // the "where in the band" row
+    if (++d->rowAge >= d->rowS) {
+      memcpy(d->heat + d->heatHead * rf::NCH, d->heatCur, rf::NCH);
+      d->heatHead = (d->heatHead + 1) % d->HROWS; if (d->heatN < d->HROWS) d->heatN++;
+      memset(d->heatCur, -128, sizeof(d->heatCur)); d->rowAge = 0;
+    }
+    // readout
+    char b[220], f[24];
+    if (d->recN) {
+      const BandRow & r = d->rec(0);
+      snprintf(f, sizeof(f), "%.1f MHz, %d dBm", rf::chFreq(r.ch), r.peak);
+    } else snprintf(f, sizeof(f), "nothing yet");
+    float pct = occ * 100; char pc[16];
+    if (pct <= 0) snprintf(pc, sizeof(pc), "0%%"); else if (pct < 0.1f) snprintf(pc, sizeof(pc), "<0.1%%"); else snprintf(pc, sizeof(pc), pct >= 10 ? "%.0f%%" : "%.1f%%", pct);
+    snprintf(b, sizeof(b), "Busy now %s    %d signals/min    Last: %s    Noise %.0f dBm", pc, d->perMin, f, nf);
+    big->setText(b); big->repaint();
+    unsigned up = (millis() - d->startMs) / 1000;
+    snprintf(b, sizeof(b), "%u signals in %u:%02u:%02u", (unsigned)d->total, up / 3600, (up / 60) % 60, up % 60);
+    if (heatV->sel < 0) { st->setText(b); st->repaint(); }
+    chart->repaint(); heatV->repaint();
+    if (ng || d->recN == 0) bandHitsRefresh();
+  }
+};
+AppFrame * BandWatchApp::inst = nullptr;
+void openBandWatch() { if (!BandWatchApp::inst) new BandWatchApp(); BandWatchApp::inst->open(); }
+
+// the signals: a big readout of the latest (or the picked one), then a row each
+class HitsView : public uiControl {
+public:
+  bool busiest = false;
+  int sel = -1;                    // channel picked
+  int first = 0;                   // scrolled down by
+  std::function<void(int)> onPick;
+  static const int TOP = 30, RH = 13;
+  HitsView(uiWindow * p, Point pos, Size sz) : uiControl(p, pos, sz, true, 0) {
+    windowStyle().borderSize = 1; windowStyle().borderColor = T.shadow; windowStyle().activeBorderColor = T.shadow; setFocusIndex(-1);
+  }
+  int rowsFit() { return (clientRect(uiOrigin::Window).height() - TOP - RH - 2) / RH; }
+  // the busiest channels, most heard first
+  int busiestList(uint8_t * out, int max) {
+    BandData * d = s_band; int n = 0;
+    for (int c = 0; c < rf::NCH; ++c) if (d->chan[c].count) out[n++] = c;
+    std::sort(out, out + n, [d](uint8_t a, uint8_t b) { return d->chan[a].count != d->chan[b].count ? d->chan[a].count > d->chan[b].count : d->chan[a].best > d->chan[b].best; });
+    return imin(n, max);
+  }
+  int count() { BandData * d = s_band; if (!d) return 0; if (!busiest) return d->recN; uint8_t l[rf::NCH]; return busiestList(l, rf::NCH); }
+  void processEvent(uiEvent * e) override {
+    uiControl::processEvent(e);
+    if (e->id == UIEVT_MOUSEBUTTONDOWN && s_band) {
+      Rect r = clientRect(uiOrigin::Window);
+      int y = e->params.mouse.status.Y - r.Y1 - TOP - RH, i = y >= 0 ? y / RH + first : -1;
+      if (i < 0) return;
+      if (busiest) { uint8_t l[rf::NCH]; int n = busiestList(l, rf::NCH); if (i < n) sel = l[i]; }
+      else if (i < s_band->recN) sel = s_band->rec(i).ch;
+      repaint(); if (onPick) onPick(sel);
+      return;
+    }
+    if (e->id == UIEVT_MOUSEWHEEL) { scroll(e->params.mouse.status.wheelDelta < 0 ? 3 : -3); return; }
+    if (e->id != UIEVT_PAINT) return;
+    Rect r = clientRect(uiOrigin::Window);
+    beginPaint(e, r);
+    auto cv = canvas();
+    cv->setBrushColor(T.win); cv->fillRectangle(r.X1, r.Y1, r.X2, r.Y2);
+    BandData * d = s_band;
+    cv->setPenColor(T.text); cv->setBrushColor(T.win);
+    if (!d) { cv->drawText(&FONT_std_14, r.X1 + 8, r.Y1 + 8, "Band Watch is closed: open it to pick up signals."); return; }
+    char b[96], t[24];
+    // the big readout
+    int ch = -1, pk = -128, nz = -120, w = 1; uint32_t ep = 0, ms = 0;
+    if (sel >= 0 && d->chan[sel].count) {
+      ch = sel; pk = d->chan[sel].best; ep = d->chan[sel].lastEpoch; ms = d->chan[sel].lastMs; nz = (int)d->noise;
+      for (int k = 0; k < d->recN; ++k) if (d->rec(k).ch == sel) { w = d->rec(k).width; nz = d->rec(k).noise; break; }
+    } else if (d->recN) { const BandRow & x = d->rec(0); ch = x.ch; pk = x.peak; ep = x.epoch; ms = x.ms; nz = x.noise; w = x.width; }
+    if (ch >= 0) {
+      snprintf(b, sizeof(b), "%.3f MHz", rf::chFreq(ch));
+      cv->drawText(&FONT_std_22, r.X1 + 6, r.Y1 + 4, b);
+      snprintf(b, sizeof(b), "%d dBm", pk);
+      cv->setPenColor(pk >= -60 ? RF_RED : T.text);
+      cv->drawText(&FONT_std_22, r.X1 + 156, r.Y1 + 4, b);
+      bandBar(cv, r.X1 + 250, r.Y1 + 8, 132, 16, pk);
+      cv->setPenColor(T.text);
+      bandFmtTime(t, sizeof(t), ep, ms);
+      snprintf(b, sizeof(b), "+%d dB over noise, %d kHz wide", pk - nz, w * 200);
+      cv->drawText(&FONT_std_12, r.X1 + 392, r.Y1 + 2, b);
+      if (sel >= 0 && ch == sel) snprintf(b, sizeof(b), "best of %u, last heard %s", (unsigned)d->chan[sel].count, t); else snprintf(b, sizeof(b), "heard %s", t);
+      cv->drawText(&FONT_std_12, r.X1 + 392, r.Y1 + 15, b);
+    } else cv->drawText(&FONT_std_14, r.X1 + 8, r.Y1 + 8, "Nothing picked up yet: anything louder than the noise shows here.");
+    // headings
+    int y = r.Y1 + TOP;
+    cv->setPenColor(T.shadow); cv->drawLine(r.X1, y - 2, r.X2, y - 2);
+    cv->setPenColor(T.text);
+    static const int C[] = { 6, 70, 160, 220, 350, 440, 520 };
+    if (!busiest) {
+      const char * h[] = { "Time", "Frequency", "dBm", "Strength", "Over noise", "Width", "" };
+      for (int i = 0; i < 6; ++i) cv->drawText(&FONT_std_12, r.X1 + C[i], y, h[i]);
+    } else {
+      const char * h[] = { "Frequency", "Times", "Best", "Strength", "Last heard", "Share", "" };
+      for (int i = 0; i < 6; ++i) cv->drawText(&FONT_std_12, r.X1 + C[i], y, h[i]);
+    }
+    y += RH;
+    int fit = rowsFit(), n = count();
+    if (first > imax(0, n - fit)) first = imax(0, n - fit);
+    uint8_t l[rf::NCH]; int nb = busiest ? busiestList(l, rf::NCH) : 0;
+    for (int i = first; i < n && i < first + fit; ++i, y += RH) {
+      int c, p, over = 0, wd = 1; uint32_t e2, m2, cnt = 0;
+      if (!busiest) { const BandRow & x = d->rec(i); c = x.ch; p = x.peak; over = x.peak - x.noise; wd = x.width; e2 = x.epoch; m2 = x.ms; }
+      else { if (i >= nb) break; c = l[i]; p = d->chan[c].best; e2 = d->chan[c].lastEpoch; m2 = d->chan[c].lastMs; cnt = d->chan[c].count; }
+      if (c == sel) { cv->setBrushColor(T.face); cv->fillRectangle(r.X1 + 1, y, r.X2 - 1, y + RH - 1); }
+      cv->setPenColor(T.text); cv->setBrushColor(c == sel ? T.face : T.win);
+      bandFmtTime(t, sizeof(t), e2, m2);
+      if (!busiest) {
+        cv->drawText(&FONT_std_12, r.X1 + C[0], y, t);
+        snprintf(b, sizeof(b), "%.1f MHz", rf::chFreq(c)); cv->drawText(&FONT_std_12, r.X1 + C[1], y, b);
+        snprintf(b, sizeof(b), "%d", p); cv->drawText(&FONT_std_12, r.X1 + C[2], y, b);
+        bandBar(cv, r.X1 + C[3], y + 2, 110, RH - 3, p);
+        cv->setPenColor(T.text); cv->setBrushColor(c == sel ? T.face : T.win);
+        snprintf(b, sizeof(b), "+%d dB", over); cv->drawText(&FONT_std_12, r.X1 + C[4], y, b);
+        snprintf(b, sizeof(b), "%d kHz", wd * 200); cv->drawText(&FONT_std_12, r.X1 + C[5], y, b);
+      } else {
+        snprintf(b, sizeof(b), "%.1f MHz", rf::chFreq(c)); cv->drawText(&FONT_std_12, r.X1 + C[0], y, b);
+        snprintf(b, sizeof(b), "%u", (unsigned)cnt); cv->drawText(&FONT_std_12, r.X1 + C[1], y, b);
+        snprintf(b, sizeof(b), "%d dBm", p); cv->drawText(&FONT_std_12, r.X1 + C[2], y, b);
+        bandBar(cv, r.X1 + C[3], y + 2, 110, RH - 3, p);
+        cv->setPenColor(T.text); cv->setBrushColor(c == sel ? T.face : T.win);
+        cv->drawText(&FONT_std_12, r.X1 + C[4], y, t);
+        snprintf(b, sizeof(b), "%.1f%%", d->total ? 100.0 * cnt / d->total : 0.0); cv->drawText(&FONT_std_12, r.X1 + C[5], y, b);
+      }
+    }
+    if (n > fit) {                                          // where the list is scrolled to
+      int sy = r.Y1 + TOP + RH, sh = r.Y2 - sy - 1, th = imax(6, sh * fit / n), ty = sy + (sh - th) * first / imax(1, n - fit);
+      cv->setBrushColor(T.face); cv->fillRectangle(r.X2 - 6, sy, r.X2 - 2, r.Y2 - 1);
+      cv->setBrushColor(T.shadow); cv->fillRectangle(r.X2 - 6, ty, r.X2 - 2, ty + th);
+    }
+  }
+  void scroll(int by) { first = imax(0, first + by); repaint(); }
+};
+
+class BandHitsApp : public AppFrame {
+public:
+  static AppFrame * inst;
+  HitsView * view; uiButton * modeBtn, * logBtn; uiLabel * info;
+  BandHitsApp() : AppFrame("Band Hits  - signals picked up", Point(4, 278), Size(632, 180), &inst) {
+    modeBtn = button("Busiest", cx, cy, 64);
+    modeBtn->onClick = [this]() { view->busiest = !view->busiest; view->first = 0; modeBtn->setText(view->busiest ? "Newest" : "Busiest"); modeBtn->repaint(); refresh(); };
+    button("Listen", cx + 68, cy, 56)->onClick = [this]() { listen(); };
+    button("Up", cx + 128, cy, 34)->onClick = [this]() { view->scroll(-view->rowsFit()); };
+    button("Down", cx + 166, cy, 46)->onClick = [this]() { view->scroll(view->rowsFit()); };
+    button("Save CSV", cx + 216, cy, 72)->onClick = [this]() { saveCsv(); };
+    logBtn = button("Log", cx + 292, cy, 44);
+    logBtn->onClick = [this]() { toggleLog(); };
+    button("Clear", cx + 340, cy, 48)->onClick = [this]() { clearHits(); };
+    info = label("", cx + 394, cy + 4, 224, 16); info->labelStyle().textFont = &FONT_std_12;
+    view = new HitsView(this, Point(cx, cy + 26), Size(618, imax(60, 180 - cy - 26 - 6)));
+    view->onPick = [this](int) { showInfo(); };
+    refresh();
+  }
+  void refresh() { showButtons(); showInfo(); view->repaint(); }
+  void showButtons() {
+    bool lg = s_band && s_band->log;
+    logBtn->setText(lg ? "Stop" : "Log");
+    logBtn->buttonStyle().backgroundColor = lg ? RF_RED : T.face;
+    logBtn->buttonStyle().textColor = lg ? RGB888(255, 255, 255) : T.text;
+    logBtn->repaint();
+  }
+  void showInfo() {
+    char b[80];
+    if (!s_band) snprintf(b, sizeof(b), "Band Watch isn't running");
+    else if (view->sel >= 0) snprintf(b, sizeof(b), "%.1f MHz picked: Listen to hear it", rf::chFreq(view->sel));
+    else { int f = 0; for (auto & c : s_band->chan) if (c.count) ++f; snprintf(b, sizeof(b), "%u signals on %d frequencies", (unsigned)s_band->total, f); }
+    info->setText(b); info->repaint();
+  }
+  void listen() {
+    int ch = view->sel >= 0 ? view->sel : s_band && s_band->lastCh >= 0 ? s_band->lastCh : -1;
+    if (ch < 0) { gApp->messageBox("Band Hits", "Nothing picked up yet to listen to.", "OK", nullptr, nullptr, uiMessageBoxIcon::Info); return; }
+    if (!rfNeedRadio("Band Hits")) return;
+    rf::setMode(rf::Mode::Listen, ch);
+    openMeterTraffic();
+  }
+  void clearHits() {
+    if (!s_band) return;
+    s_band->recHead = s_band->recN = 0; s_band->total = 0; s_band->lastCh = -1;
+    for (auto & c : s_band->chan) { c.count = 0; c.best = -128; c.lastEpoch = c.lastMs = 0; }
+    view->sel = -1; view->first = 0; refresh();
+  }
+  void toggleLog() {
+    if (!s_band) return;
+    if (s_band->log) { fclose(s_band->log); s_band->log = nullptr; rfSavedNote(this, "Band Hits", s_band->logPath); showButtons(); return; }
+    s_band->logPath = rfDir() + "/bandhits-" + rfStamp() + ".csv";
+    s_band->log = fopen(s_band->logPath.c_str(), "w");
+    if (!s_band->log) { gApp->messageBox("Band Hits", "Couldn't make the log file.", "OK", nullptr, nullptr, uiMessageBoxIcon::Warning); return; }
+    fprintf(s_band->log, "time,freq_mhz,peak_dbm,over_noise_db,width_khz,noise_dbm\n");
+    fflush(s_band->log);
+    rfSavedNote(this, "Band Hits", s_band->logPath, "logging every signal to");
+    showButtons();
+  }
+  void saveCsv() {
+    BandData * d = s_band; if (!d) return;
+    std::string path = rfDir() + "/bandwatch-" + rfStamp() + ".csv";
+    FILE * f = fopen(path.c_str(), "w");
+    if (!f) { gApp->messageBox("Band Hits", "Couldn't save the file.", "OK", nullptr, nullptr, uiMessageBoxIcon::Warning); return; }
+    fprintf(f, "# Band Watch: busiest frequencies, %u signals\nfreq_mhz,times_heard,best_dbm,share_pct\n", (unsigned)d->total);
+    for (int c = 0; c < rf::NCH; ++c) if (d->chan[c].count) fprintf(f, "%.1f,%u,%d,%.2f\n", rf::chFreq(c), (unsigned)d->chan[c].count, d->chan[c].best, d->total ? 100.0 * d->chan[c].count / d->total : 0.0);
+    fprintf(f, "\n# newest signals first\ntime,freq_mhz,peak_dbm,over_noise_db,width_khz,noise_dbm\n");
+    char t[24];
+    for (int k = 0; k < d->recN; ++k) { const BandRow & x = d->rec(k); bandFmtTime(t, sizeof(t), x.epoch, x.ms); fprintf(f, "%s,%.1f,%d,%d,%d,%d\n", t, rf::chFreq(x.ch), x.peak, x.peak - x.noise, x.width * 200, x.noise); }
+    fprintf(f, "\n# band activity, one line a minute (oldest first)\nminutes_ago,busy_pct,strongest_dbm,signals\n");
+    for (int k = d->minN - 1; k >= 0; --k) { const BandMinPt & m = d->mins[(d->minHead - 1 - k + d->MINS * 2) % d->MINS]; fprintf(f, "%d,%.2f,%d,%u\n", k + 1, m.occ / 100.0, m.peak, (unsigned)m.hits); }
+    bool ok = fclose(f) == 0;
+    if (ok) rfSavedNote(this, "Band Hits", path);
+    gApp->messageBox("Band Hits", ok ? ("Saved " + path + " (opens in Tidy)").c_str() : "Couldn't save the file.", "OK", nullptr, nullptr, ok ? uiMessageBoxIcon::Info : uiMessageBoxIcon::Warning);
+  }
+};
+AppFrame * BandHitsApp::inst = nullptr;
+void openBandHits() { if (!BandHitsApp::inst) new BandHitsApp(); BandHitsApp::inst->open(); }
+void bandHitsRefresh() { if (BandHitsApp::inst) ((BandHitsApp *)BandHitsApp::inst)->refresh(); }
+void bandHitsClose() { if (BandHitsApp::inst) { uiEvent e(BandHitsApp::inst, UIEVT_CLOSE); gApp->postEvent(&e); } }
+
 // ====================================================================== GPS
 class GpsApp : public AppFrame {
 public:

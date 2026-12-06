@@ -469,6 +469,10 @@ static const char * ART_EXPO[16] = {
   "................", ".......##.......", "......#aa#......", "......#aa#......", ".....#aaaa#.....", ".....#a##a#.....",
   "....#aa##aa#....", "....#aa##aa#....", "...#aaa##aaa#...", "...#aaaaaaaa#...", "..#aaaa##aaaa#..", "..#aaaa##aaaa#..",
   ".#aaaaaaaaaaaa#.", ".##############.", "................", "................" };
+static const char * ART_BAND[16] = {
+  "################", "#wwwwwwwwwwwwww#", "#wwwwwwwwwwwwaw#", "#wwwwwwwwawwwaw#", "#wwawwwwwawwwaw#", "#wwawwawwawawaw#",
+  "#waaawaawaaawaa#", "#aaaaaaaaaaaaaa#", "#gggggggggggggg#", "#wggwwwgwwwwggw#", "#wwggwwwggwwwgw#", "#wggwwwwgwwwggw#",
+  "#wwwggwwwwgwwww#", "################", "................", "................" };
 static const char * ART_GPS[16] = {
   "................", ".......#........", "......#w#.......", ".....#www#......", "....#wwwww#.....", "...#www#www#....",
   "..#wwww#wwww#...", ".#######a#####..", "..#wwww#wwww#...", "...#www#www#....", "....#wwwww#.....", ".....#www#......",
@@ -657,7 +661,7 @@ static int appNeedKB(const char * label)
 {
   static const struct { const char * n; int kb; } T_[] = {
     { "Task Manager", 18 }, { "Files", 14 }, { "Neat", 22 }, { "Tidy", 20 }, { "Doodle", 18 }, { "Browser", 30 },
-    { "Rugged", 18 }, { "Pictures", 24 }, { "Music", 14 }, { "Nic Sweep", 12 }, { "Screenshot", 6 }, { "Clock", 10 }, { "Latch", 24 }, { "HTML Games", 8 }, { "HTML Programs", 8 }, { "Git-Store", 12 }, { "Settings", 16 }, { "Messages", 16 }, { "Ping", 14 }, { "Games", 6 }, { "Steady", 14 }, { "RF Sweep", 16 }, { "Meter Traffic", 14 }, { "Site Survey", 16 }, { "RF Exposure", 10 }, { "GPS", 10 }, { "Clone", 10 }, { "Wi-Fi Scan", 10 }, { "The Shelf", 1 },
+    { "Rugged", 18 }, { "Pictures", 24 }, { "Music", 14 }, { "Nic Sweep", 12 }, { "Screenshot", 6 }, { "Clock", 10 }, { "Latch", 24 }, { "HTML Games", 8 }, { "HTML Programs", 8 }, { "Git-Store", 12 }, { "Settings", 16 }, { "Messages", 16 }, { "Ping", 14 }, { "Games", 6 }, { "Steady", 14 }, { "RF Sweep", 16 }, { "Meter Traffic", 14 }, { "Site Survey", 16 }, { "RF Exposure", 10 }, { "Band Watch", 22 }, { "GPS", 10 }, { "Clone", 10 }, { "Wi-Fi Scan", 10 }, { "The Shelf", 1 },
   };
   for (auto & e : T_) if (!strcmp(e.n, label)) return e.kb;
   return 10;
@@ -681,6 +685,7 @@ static const DeskIcon ALL_ICONS[] = {
   { "Meter Traffic", ART_AMI,  nullptr, openMeterTraffic, 1 },
   { "Site Survey", ART_SURVEY, nullptr, openSiteSurvey, 2 },
   { "RF Exposure", ART_EXPO,  nullptr, openRfExposure, 3 },
+  { "Band Watch", ART_BAND,  nullptr, openBandWatch, 32 },
   { "GPS",        ART_GPS,   nullptr, openGps, 4 },
   { "Clone",      ART_CLONE, nullptr, openClone, 5 },
   { "Wi-Fi Scan", nullptr,   "WiFi",  openWifiScan, 6 },
@@ -723,32 +728,35 @@ static const DeskIcon ALL_ICONS[] = {
 
 // The web flasher finds this by its name and writes the ticked apps into it (then fixes the
 // image's checksum and hash). "set" is 1 only in a copy the flasher wrote.
-struct TidyAppList { char magic[16]; uint32_t apps; uint32_t set; };
-extern "C" __attribute__((used)) const volatile TidyAppList TIDY_APP_LIST = { "TIDYPLUS-APPS-1", 0xFFFFFFFFu, 0 };
+// apps2 holds bits 32-63 (Band Watch is 32); a flasher from before it leaves apps2 as it is, so they show.
+struct TidyAppList { char magic[16]; uint32_t apps; uint32_t set; uint32_t apps2; };
+extern "C" __attribute__((used)) const volatile TidyAppList TIDY_APP_LIST = { "TIDYPLUS-APPS-1", 0xFFFFFFFFu, 0, 0xFFFFFFFFu };
 
 static DeskIcon ICONS[sizeof(ALL_ICONS) / sizeof(ALL_ICONS[0])];
 static int NICONS = 0;
-static uint32_t s_appBits = 0xFFFFFFFFu;
+static uint64_t s_appBits = ~0ull;
 
 // Which apps go on the desktop: the flasher's list when it just wrote one (kept in the settings
 // from then on), otherwise the kept list, otherwise all of them. Settings is always there.
 static void chooseDeskApps()
 {
-  uint32_t bits = 0xFFFFFFFFu;
+  uint32_t bits = 0xFFFFFFFFu, bits2 = 0xFFFFFFFFu;
   Preferences p;
   if (p.begin("tidyplus", false)) {
     if (TIDY_APP_LIST.set == 1) {
-      bits = TIDY_APP_LIST.apps;
+      bits = TIDY_APP_LIST.apps; bits2 = TIDY_APP_LIST.apps2;
       if (p.getUInt("apps", 0) != bits || !p.isKey("apps")) p.putUInt("apps", bits);
-    } else bits = p.getUInt("apps", 0xFFFFFFFFu);
+      if (p.getUInt("apps2", 0) != bits2 || !p.isKey("apps2")) p.putUInt("apps2", bits2);
+    } else { bits = p.getUInt("apps", 0xFFFFFFFFu); bits2 = p.getUInt("apps2", 0xFFFFFFFFu); }
     p.end();
-  } else if (TIDY_APP_LIST.set == 1) bits = TIDY_APP_LIST.apps;
+  } else if (TIDY_APP_LIST.set == 1) { bits = TIDY_APP_LIST.apps; bits2 = TIDY_APP_LIST.apps2; }
   bits |= 1u << 18;
-  s_appBits = bits;
+  uint64_t all = ((uint64_t)bits2 << 32) | bits;
+  s_appBits = all;
   NICONS = 0;
   for (auto & ic : ALL_ICONS)
-    if (bits & (1u << ic.bit)) ICONS[NICONS++] = ic;
-  Serial.printf("[TidyOS] %d apps on the desktop (list %08x%s)\n", NICONS, (unsigned)bits, TIDY_APP_LIST.set == 1 ? ", from the flasher" : "");
+    if (all & (1ull << ic.bit)) ICONS[NICONS++] = ic;
+  Serial.printf("[TidyOS] %d apps on the desktop (list %08x %08x%s)\n", NICONS, (unsigned)bits2, (unsigned)bits, TIDY_APP_LIST.set == 1 ? ", from the flasher" : "");
 }
 
 static std::string s_bootNote;              // shown once on the desktop (update result)

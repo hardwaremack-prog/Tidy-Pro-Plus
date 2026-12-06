@@ -33,6 +33,19 @@ struct Settings {
   int   dwellUs      = 1500;    // time on each channel per sweep (sweep mode)
 };
 
+// A signal heard during a sweep: neighbouring channels above noise + threshold in the same sweep count as one
+// (a signal wider than 200 kHz). Kept in a ring; "seq" counts every hit ever, so each reader keeps its own place.
+struct Hit {
+  uint32_t atMs;                // millis() at the end of the sweep that heard it
+  uint32_t epoch;               // wall-clock time (0 when the clock isn't set)
+  uint8_t  ch;                  // strongest channel
+  uint8_t  lo;                  // first channel it covered
+  uint8_t  width;               // how many 200 kHz channels it covered
+  int8_t   peakDbm;             // strongest sample (corrected)
+  int8_t   noiseDbm;            // the noise floor then
+};
+constexpr int HIT_RING = 96;
+
 struct Spectrum {
   float avg[NCH];               // dBm, average over the last sweep's samples
   float peak[NCH];              // dBm, highest sample in the last sweep
@@ -51,6 +64,8 @@ struct Spectrum {
   uint32_t resetAt = 0;         // millis() at the last reset
   int8_t wf[WF_ROWS][NCH];      // waterfall: avg dBm per sweep, newest at wfHead-1
   int wfHead = 0;
+  Hit hits[HIT_RING];           // signals heard (Band Watch), newest at (hitSeq - 1) % HIT_RING
+  uint32_t hitSeq = 0;          // hits recorded since start-up (never reset, so readers can tell what's new)
 };
 
 struct Burst { uint32_t atMs; uint16_t lenMs; int8_t peakDbm; };

@@ -334,6 +334,7 @@ PRG: switch  hold: go  4s</div>
     <div class="card"><h3>Meter Traffic</h3><p>How busy each channel is across the band, and a one-channel burst counter: bursts per minute, time on the air, burst lengths. It counts energy, so it works for OpenWay (hw 2 / 3 / 3.1 / ICM) and Riva alike. It doesn't decode anything.</p></div>
     <div class="card"><h3>Site Survey</h3><p>Walk or drive with the GPS: every few seconds it logs position, noise floor, strongest signal and band occupancy to <code>SD:/rf/survey-*.csv</code>, draws the points as a coloured map, and exports KML for Google Earth.</p></div>
     <div class="card"><h3>RF Exposure</h3><p>An <i>estimate</i> of power density (mW/cm&sup2;) from the band's readings, against the FCC limits, plus a calculator for "this transmitter, this far away". See below for how it's worked out.</p></div>
+    <div class="card"><h3>Band Watch <span class="muted">(new)</span></h3><p>A 900 MHz activity monitor in two windows. <b>Band Watch</b> graphs how busy the whole 902&ndash;928 MHz band has been (share of the time something was sending, plus the strongest signal) over the last 2 minutes up to 24 hours, with a "where in the band" history underneath. <b>Band Hits</b> lists every signal it picked up: frequency, strength in dBm with a bar, how far above the noise, how wide and when &mdash; newest first or busiest first. Click one and press Listen. Saves a CSV, or logs every signal as it comes in.</p></div>
     <div class="card"><h3>GPS &middot; Wi-Fi Scan &middot; Nic Sweep &middot; Ping</h3><p>GNSS fix and waypoints; 2.4 GHz networks and their channels; every device on your network; and ping with history.</p></div>
     <div class="card"><h3>Clone</h3><p>Copy this board's firmware onto another V4 by wire: GPIO 43&rarr;RX, GPIO 44&larr;TX, GND (and optionally GPIO 3&rarr;RST, GPIO 33&rarr;PRG). Settings, Wi-Fi and files aren't copied.</p></div>
   </div>
@@ -682,7 +683,8 @@ function planV3() {
 const appBox = id => document.getElementById('a-' + id);
 const appOn = a => a.name === 'Settings' || (appBox(a.bit) && appBox(a.bit).checked);
 const needFull = () => PARTS.apps.some(a => a.full && appOn(a));
-function appBits() { let m = 0; for (const a of PARTS.apps) if (appOn(a)) m |= (1 << a.bit); return m >>> 0; }
+// two words: bits 0-31 and 32-63 (Band Watch is 32)
+function appBits() { const m = [0, 0]; for (const a of PARTS.apps) if (appOn(a)) m[a.bit >> 5] |= (1 << (a.bit & 31)); return [m[0] >>> 0, m[1] >>> 0]; }
 function buildApps() {
   for (const a of PARTS.apps) {
     const l = document.createElement('label'); l.className = 'app' + (a.name === 'Settings' ? ' lock' : '');
@@ -702,7 +704,7 @@ async function patchApps(data, at, bits) {
   const magic = new TextEncoder().encode('TIDYPLUS-APPS-1\0');
   for (let i = 0; i < 16; i++) if (data[at + i] !== magic[i]) throw new Error("This TidyOS Pro file doesn't have an app list in it");
   const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
-  dv.setUint32(at + 16, bits, true); dv.setUint32(at + 20, 1, true);
+  dv.setUint32(at + 16, bits[0], true); dv.setUint32(at + 20, 1, true); dv.setUint32(at + 24, bits[1], true);
   if (data[0] !== 0xE9) throw new Error('That is not an ESP32 program image');
   let off = 24, cs = 0xEF;
   for (let n = 0; n < data[1]; n++) {

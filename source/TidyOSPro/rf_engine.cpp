@@ -172,6 +172,19 @@ static void doSweep()
     gSpec->wf[gSpec->wfHead][c] = (int8_t)fmaxf(-127, fminf(0, avg[c]));
   }
   gSpec->wfHead = (gSpec->wfHead + 1) % WF_ROWS;
+  // signals heard this sweep (Band Watch): runs of neighbouring channels whose peak beat noise + threshold
+  if (gSpec->sweeps >= 2) {
+    uint32_t nowMs = millis(); time_t et = time(nullptr); uint32_t ep = et > 1600000000 ? (uint32_t)et : 0;
+    for (int c = 0; c < NCH; ) {
+      if (pk[c] <= thr) { ++c; continue; }
+      int best = c, a = c;
+      while (c < NCH && pk[c] > thr) { if (pk[c] > pk[best]) best = c; ++c; }
+      Hit & h = gSpec->hits[gSpec->hitSeq % HIT_RING];
+      h.atMs = nowMs; h.epoch = ep; h.ch = (uint8_t)best; h.lo = (uint8_t)a; h.width = (uint8_t)imin(255, c - a);
+      h.peakDbm = (int8_t)fmaxf(-127, fminf(127, pk[best])); h.noiseDbm = (int8_t)fmaxf(-127, fminf(127, floorPrev));
+      gSpec->hitSeq++;
+    }
+  }
   gSpec->noiseFloor = (float)nf;
   gSpec->bandPeak = bp; gSpec->bandPeakCh = bpc;
   gSpec->occupancy = allN ? (float)busyAll / allN : 0;
