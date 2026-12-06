@@ -23,7 +23,8 @@ constexpr float STEP    = 0.2f;
 constexpr int   WF_ROWS = 64;         // waterfall history (sweeps)
 inline float chFreq(int ch) { return F0 + STEP * ch; }
 
-enum class Mode : uint8_t { Off, Sweep, Listen, Mesh };   // Mesh: the 900 MHz Coms mesh (LoRa) while no RF app has the radio
+enum class Mode : uint8_t { Off, Sweep, Listen, Mesh, TestTx, TestRx };   // Mesh: the 900 MHz Coms mesh (LoRa) while no RF app has the radio
+                                                                         // TestTx / TestRx: Test Signal sending / hearing test packets
 
 struct Settings {
   float antGainDbi   = 2.0f;    // stock Heltec V4 antenna is about 2 dBi; a Laird 902-928 whip is 3 dBi
@@ -78,6 +79,31 @@ struct Listen {
   Burst recent[32]; int recentN = 0, recentHead = 0;
   float trace[200]; int traceHead = 0;     // last 200 samples (~ every 5 ms), dBm
 };
+
+// Test Signal: short LoRa test packets ("TT", count, channel, power, board id) so another board can check what it
+// hears. Its own sync word (0x2B), so Meshtastic and the Coms mesh ignore them.
+struct TestCfg {
+  int ch = 64;                  // the channel (fixed pattern; and what the receiver listens on)
+  int bwKHz = 500;              // 500 or 125
+  int outDbm = 2;               // roughly what leaves the antenna connector
+  int pattern = 0;              // 0 one frequency, 1 hop around the band, 2 step up the band
+  int everyMs = 1000;
+};
+struct TestPkt { uint32_t seq; uint32_t atMs; int8_t rssi; int8_t snr; uint8_t ch; int8_t txDbm; };
+struct TestStats {
+  // sending
+  uint32_t sent = 0, txFail = 0, lastTxMs = 0; int txCh = 64;
+  // hearing
+  uint32_t heard = 0, lost = 0, bad = 0, lastSeq = 0, lastHeardMs = 0, firstSeq = 0; bool any = false;
+  float rssi = 0, snr = 0, rssiMin = 0, rssiMax = -200, rssiSum = 0; uint16_t from = 0; int8_t fromDbm = 0;
+  TestPkt recent[60]; int recentN = 0, recentHead = 0;
+};
+extern TestCfg   gTestCfg;      // set it, then setMode(TestTx / TestRx); after a change call testChanged()
+extern TestStats gTest;         // guarded by gMx
+void testChanged();             // settings changed: the radio picks them up (and the counts start again)
+int  testChipDbm(int outDbm);   // what the radio chip is set to for that output (the V4's front end adds ~11 dB)
+int  testOutMin();
+int  testOutMax();
 
 struct Gnss {
   bool present = false, fix = false;

@@ -141,7 +141,8 @@ void openRfSweep();
 void openMeterTraffic();
 void openSiteSurvey();
 void openRfExposure();
-void openBandWatch();           // Band Watch + Band Hits: 900 MHz activity history and the signals picked up
+void openBandWatch();
+void openTestSignal();          // Test Signal: send 900 MHz test packets, or hear them and count them           // Band Watch + Band Hits: 900 MHz activity history and the signals picked up
 void openGps();
 void openClone();
 void openWifiScan();

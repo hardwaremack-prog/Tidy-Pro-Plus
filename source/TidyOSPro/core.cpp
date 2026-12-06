@@ -584,6 +584,10 @@ static const char * ART_BAND[16] = {
   "################", "#wwwwwwwwwwwwww#", "#wwwwwwwwwwwwaw#", "#wwwwwwwwawwwaw#", "#wwawwwwwawwwaw#", "#wwawwawwawawaw#",
   "#waaawaawaaawaa#", "#aaaaaaaaaaaaaa#", "#gggggggggggggg#", "#wggwwwgwwwwggw#", "#wwggwwwggwwwgw#", "#wggwwwwgwwwggw#",
   "#wwwggwwwwgwwww#", "################", "................", "................" };
+static const char * ART_TSIG[16] = {
+  "................", ".....a....a.....", "....a..ww..a....", "...a..wwww..a...", "...a..wwww..a...", "....a..ww..a....",
+  ".....a.##.a.....", ".......##.......", ".......##.......", ".......##.......", ".......##.......", "......####......",
+  ".....######.....", "....########....", "................", "................" };
 static const char * ART_GPS[16] = {
   "................", ".......#........", "......#w#.......", ".....#www#......", "....#wwwww#.....", "...#www#www#....",
   "..#wwww#wwww#...", ".#######a#####..", "..#wwww#wwww#...", "...#www#www#....", "....#wwwww#.....", ".....#www#......",
@@ -772,7 +776,7 @@ static int appNeedKB(const char * label)
 {
   static const struct { const char * n; int kb; } T_[] = {
     { "Task Manager", 18 }, { "Files", 14 }, { "Neat", 22 }, { "Tidy", 20 }, { "Doodle", 18 }, { "Browser", 30 },
-    { "Rugged", 18 }, { "Pictures", 24 }, { "Music", 14 }, { "Nic Sweep", 12 }, { "Screenshot", 6 }, { "Clock", 10 }, { "Latch", 24 }, { "HTML Games", 8 }, { "HTML Programs", 8 }, { "Git-Store", 12 }, { "Settings", 16 }, { "Messages", 16 }, { "Ping", 14 }, { "Games", 6 }, { "Steady", 14 }, { "RF Sweep", 16 }, { "Meter Traffic", 14 }, { "Site Survey", 16 }, { "RF Exposure", 10 }, { "Band Watch", 22 }, { "GPS", 10 }, { "Clone", 10 }, { "Wi-Fi Scan", 10 }, { "The Shelf", 1 },
+    { "Rugged", 18 }, { "Pictures", 24 }, { "Music", 14 }, { "Nic Sweep", 12 }, { "Screenshot", 6 }, { "Clock", 10 }, { "Latch", 24 }, { "HTML Games", 8 }, { "HTML Programs", 8 }, { "Git-Store", 12 }, { "Settings", 16 }, { "Messages", 16 }, { "Ping", 14 }, { "Games", 6 }, { "Steady", 14 }, { "RF Sweep", 16 }, { "Meter Traffic", 14 }, { "Site Survey", 16 }, { "RF Exposure", 10 }, { "Band Watch", 22 }, { "Test Signal", 8 }, { "GPS", 10 }, { "Clone", 10 }, { "Wi-Fi Scan", 10 }, { "The Shelf", 1 },
   };
   for (auto & e : T_) if (!strcmp(e.n, label)) return e.kb;
   return 10;
@@ -797,6 +801,7 @@ static const DeskIcon ALL_ICONS[] = {
   { "Site Survey", ART_SURVEY, nullptr, openSiteSurvey, 2 },
   { "RF Exposure", ART_EXPO,  nullptr, openRfExposure, 3 },
   { "Band Watch", ART_BAND,  nullptr, openBandWatch, 32 },
+  { "Test Signal", ART_TSIG, nullptr, openTestSignal, 33 },
   { "GPS",        ART_GPS,   nullptr, openGps, 4 },
   { "Clone",      ART_CLONE, nullptr, openClone, 5 },
   { "Wi-Fi Scan", nullptr,   "WiFi",  openWifiScan, 6 },

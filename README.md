@@ -63,6 +63,12 @@ XIAO ESP32S3, 8 MB (partitions-xiao.csv)
 0x400000  ffat    3.9 MB  the board's file storage
 ```
 
+### 3.5.1: Test Signal
+
+* **Test Signal** (new field tool, its own tick box in the flasher): send 900 MHz LoRa test packets from one board
+  and see them on another in Band Watch / RF Sweep / Meter Traffic, or decode them with **Hear** for a heard /
+  missed count, signal strength and SNR. See the Test Signal row in the table below.
+
 ### 3.5.0: Band Watch, and everything new in TidyOS (ESP32) since 2.7.7
 
 * **Band Watch** (new field tool, with its own tick box in the flasher): a 900 MHz activity monitor in two windows.
@@ -604,6 +610,7 @@ It can also share the board with [The Shelf](https://github.com/hardwaremack-pro
 | **Site Survey** | GPS-tagged logging every N seconds to `SD:/rf/survey-*.csv` (time, fix, lat/lon, sats, noise floor, peak, busy %, band power density). Draws the points as a map coloured by noise / busy / peak, with "Mark here" notes, and exports **KML** for Google Earth. |
 | **RF Exposure** | An **estimate** of power density against the FCC limits, from the band's readings: band average, the strongest moment, other units (µW/cm², W/m², V/m). Plus a calculator: transmitter power, duty cycle, gain, distance and count → mW/cm² and % of the limit. |
 | **Band Watch** | A 900 MHz activity monitor in two windows. **Band Watch**: a history graph of the whole band (share of the time something was sending, and the strongest signal) for the last 2 min, 15 min, 1 h, 6 h or 24 h, plus a "where in the band" history (a row per 10 s / 1 min / 5 min, colour = strength). **Band Hits**: every signal it picked up, with its frequency, strength (dBm, a bar, dB over the noise), width and time; newest first or busiest first. Click one and press **Listen** to watch just that channel in Meter Traffic. Saves `SD:/rf/bandwatch-*.csv`, or **Log** writes every signal to `bandhits-*.csv` as it arrives. Keeps recording while minimised. |
+| **Test Signal** | A 900 MHz test transmitter for checking another board's receive. **Send**: short LoRa test packets (numbered, with this board's ID and power) on one frequency, hopping around the band or stepping up it 0.8 MHz at a time; 500 or 125 kHz wide; Low / Medium / High (about 2, 11 and 20 dBm on the V4); one every 0.25 to 5 s; stops by itself after 10 minutes. The other board sees them in Band Watch, RF Sweep or Meter Traffic. **Hear** (on the other board, same frequency and width): packets heard and missed (from their numbers), the strength and SNR of each and a graph, so you can walk one board away and watch the link. Its own sync word, so Meshtastic and the Coms mesh ignore the packets. At 125 kHz on one frequency, keep it on Low unless you hold an amateur licence (902-928 MHz is also the 33 cm ham band). |
 | **GPS** | Fix, position (decimal and DMS), altitude, satellites, HDOP, speed, UTC, and waypoints to `SD:/rf/waypoints.csv`. With no internet, the clock sets itself from GPS. |
 | **Wi-Fi Scan** | 2.4 GHz networks: signal, channel, security, BSSID, and the quietest of channels 1/6/11. |
 | **Clone** | Copies this board's firmware onto another V4 by wire (see below). |

@@ -332,6 +332,96 @@ static void doMesh()
   }
 }
 
+// ---- Test Signal: send LoRa test packets, or listen for them and count what arrives
+TestCfg gTestCfg; TestStats gTest;
+static volatile uint32_t s_testGen = 1;
+#if defined(HAS_FEM) && !defined(TIDYOS_XIAO)
+static const int FEM_GAIN_DB = 11;                              // the V4's front end: chip 9 dBm -> ~20 dBm out
+#else
+static const int FEM_GAIN_DB = 0;
+#endif
+int testChipDbm(int outDbm) { int c = outDbm - FEM_GAIN_DB; return c < -9 ? -9 : c > 22 ? 22 : c; }
+int testOutMin() { return -9 + FEM_GAIN_DB; }
+int testOutMax() { return 20; }                               // kept at ~20 dBm (100 mW): plenty for a test
+void testChanged() { std::lock_guard<std::mutex> lk(gMx); gTest = TestStats(); gTest.txCh = gTestCfg.ch; s_testGen++; }
+
+static bool toTestLoRa(const TestCfg & c, int ch)
+{
+  s_radio->standby();
+  int st = s_radio->begin(chFreq(ch), (float)c.bwKHz, 7, 5, 0x2B, testChipDbm(c.outDbm), 8, 1.8);
+  if (st != RADIOLIB_ERR_NONE) { snprintf(s_err, sizeof(s_err), "Test Signal: LoRa didn't start (RadioLib error %d)", st); return false; }
+  s_radio->setDio2AsRfSwitch(true);
+  s_radio->setCRC(2);
+  s_radio->setCurrentLimit(140);
+  s_radio->setRxBoostedGainMode(true);
+  s_loRa = true;                                               // (Sweep / Listen set the FSK receiver back up)
+  return true;
+}
+
+static void doTestTx()
+{
+  uint32_t gen = s_testGen; TestCfg c = gTestCfg;
+  if (!toTestLoRa(c, c.ch)) { s_want = Mode::Off; return; }
+  int ch = c.ch, step = 0;
+  uint16_t id = (uint16_t)(ESP.getEfuseMac() >> 32);
+  uint32_t next = millis();
+  while (s_want == Mode::TestTx && s_testGen == gen) {
+    if ((int32_t)(millis() - next) < 0) { vTaskDelay(pdMS_TO_TICKS(5)); continue; }
+    next += c.everyMs; if ((int32_t)(millis() - next) > 0) next = millis() + c.everyMs;
+    if (c.pattern == 1) ch = esp_random() % NCH;               // hop: anywhere in the band
+    else if (c.pattern == 2) { ch = step; step = (step + 4) % NCH; }   // step up the band, 0.8 MHz at a time
+    if (c.pattern) s_radio->setFrequency(chFreq(ch));
+    uint32_t seq;
+    { std::lock_guard<std::mutex> lk(gMx); seq = gTest.sent + 1; }
+    uint8_t b[24] = { 'T', 'T' };
+    memcpy(b + 2, &seq, 4); b[6] = (uint8_t)ch; b[7] = (uint8_t)(int8_t)c.outDbm; memcpy(b + 8, &id, 2);
+    memcpy(b + 10, "TIDYOS TEST", 11);
+#ifdef HAS_FEM
+    digitalWrite(FEM_CPS, HIGH); digitalWrite(FEM_CTX, HIGH);   // front end to transmit
+#endif
+    int st = s_radio->transmit(b, 21);
+#ifdef HAS_FEM
+    digitalWrite(FEM_CPS, LOW); digitalWrite(FEM_CTX, LOW);
+#endif
+    s_radio->standby();
+    std::lock_guard<std::mutex> lk(gMx);
+    if (st == RADIOLIB_ERR_NONE) gTest.sent++; else gTest.txFail++;
+    gTest.lastTxMs = millis(); gTest.txCh = ch;
+  }
+}
+
+static void doTestRx()
+{
+  uint32_t gen = s_testGen; TestCfg c = gTestCfg;
+  if (!toTestLoRa(c, c.ch) || s_radio->startReceive() != RADIOLIB_ERR_NONE) { s_want = Mode::Off; return; }
+  while (s_want == Mode::TestRx && s_testGen == gen) {
+    if (digitalRead(LORA_DIO1) != HIGH) { vTaskDelay(pdMS_TO_TICKS(5)); continue; }
+    uint8_t b[64];
+    size_t n = s_radio->getPacketLength();
+    int st = n > 0 && n <= sizeof(b) ? s_radio->readData(b, n) : RADIOLIB_ERR_PACKET_TOO_LONG;
+    float rssi = s_radio->getRSSI(), snr = s_radio->getSNR();
+    {
+      std::lock_guard<std::mutex> lk(gMx);
+      if (st != RADIOLIB_ERR_NONE || n < 10 || b[0] != 'T' || b[1] != 'T') gTest.bad++;
+      else {
+        uint32_t seq; memcpy(&seq, b + 2, 4);
+        uint16_t from; memcpy(&from, b + 8, 2);
+        if (gTest.any && from == gTest.from && seq > gTest.lastSeq) gTest.lost += seq - gTest.lastSeq - 1;
+        else if (!gTest.any || from != gTest.from || seq <= gTest.lastSeq) { gTest.firstSeq = seq; gTest.lost = 0; gTest.heard = 0; gTest.rssiSum = 0; gTest.rssiMin = 0; gTest.rssiMax = -200; gTest.recentN = 0; }
+        float r = corrected(rssi);
+        gTest.any = true; gTest.from = from; gTest.fromDbm = (int8_t)b[7]; gTest.lastSeq = seq;
+        gTest.heard++; gTest.lastHeardMs = millis(); gTest.rssi = r; gTest.snr = snr; gTest.rssiSum += r;
+        if (gTest.heard == 1 || r < gTest.rssiMin) gTest.rssiMin = r;
+        if (r > gTest.rssiMax) gTest.rssiMax = r;
+        TestPkt & p = gTest.recent[gTest.recentHead];
+        p.seq = seq; p.atMs = millis(); p.rssi = (int8_t)fmaxf(-127, fminf(127, r)); p.snr = (int8_t)fmaxf(-127, fminf(127, snr)); p.ch = b[6]; p.txDbm = (int8_t)b[7];
+        gTest.recentHead = (gTest.recentHead + 1) % 60; if (gTest.recentN < 60) gTest.recentN++;
+      }
+    }
+    s_radio->startReceive();
+  }
+}
+
 static void radioTask(void *)
 {
   for (;;) {
@@ -343,6 +433,7 @@ static void radioTask(void *)
       else {
         if (s_mode == Mode::Off) { femReceive(true); s_radio->standby(); }
         if (w == Mode::Mesh) { if (!toLoRa()) { s_meshWanted = false; w = Mode::Off; s_radio->standby(); s_radio->sleep(); femReceive(false); } }
+        else if (w == Mode::TestTx || w == Mode::TestRx) { }        // (Test Signal sets the radio up itself)
         else if (s_loRa) toFSK();                                  // back to the RF apps' receiver
       }
       s_mode = w;
@@ -350,6 +441,8 @@ static void radioTask(void *)
     if (s_mode == Mode::Sweep) doSweep();
     else if (s_mode == Mode::Listen) doListen();
     else if (s_mode == Mode::Mesh) doMesh();
+    else if (s_mode == Mode::TestTx) doTestTx();
+    else if (s_mode == Mode::TestRx) doTestRx();
     else vTaskDelay(pdMS_TO_TICKS(100));
   }
 }
@@ -626,6 +719,11 @@ void meshOnReceive(void (*)(const uint8_t *, size_t)) {}
 void meshSend(const uint8_t *, size_t) {}
 bool meshListening() { return false; }
 void meshCounts(int & s, int & h) { s = h = 0; }
+TestCfg gTestCfg; TestStats gTest;
+void testChanged() {}
+int testChipDbm(int d) { return d; }
+int testOutMin() { return 0; }
+int testOutMax() { return 0; }
 }
 bool gnssPresent() { return false; }
 #endif

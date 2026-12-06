@@ -1663,6 +1663,184 @@ void openBandHits() { if (!BandHitsApp::inst) new BandHitsApp(); BandHitsApp::in
 void bandHitsRefresh() { if (BandHitsApp::inst) ((BandHitsApp *)BandHitsApp::inst)->refresh(); }
 void bandHitsClose() { if (BandHitsApp::inst) { uiEvent e(BandHitsApp::inst, UIEVT_CLOSE); gApp->postEvent(&e); } }
 
+// ====================================================================== Test Signal (900 MHz test transmitter)
+// Sends short LoRa test packets so another board can check what it hears, or listens for them on this board.
+//   Send     one frequency, hopping around the band, or stepping up it; 500 or 125 kHz wide; low / medium / high
+//            power; a packet every 0.25 - 5 s. Stops by itself after 10 minutes. On the other board: Band Watch,
+//            RF Sweep or Meter Traffic show it as a signal, and Test Signal > Hear decodes it.
+//   Hear     listens on the same frequency and width and counts the packets: heard / missed (from their numbers),
+//            signal strength and SNR of each, with a graph - a range and antenna test between two boards.
+class TestRssiChart : public uiControl {
+public:
+  TestRssiChart(uiWindow * p, Point pos, Size sz) : uiControl(p, pos, sz, true, 0) {
+    windowStyle().borderSize = 1; windowStyle().borderColor = T.shadow; windowStyle().activeBorderColor = T.shadow; setFocusIndex(-1);
+  }
+  void processEvent(uiEvent * e) override {
+    uiControl::processEvent(e);
+    if (e->id != UIEVT_PAINT) return;
+    Rect r = clientRect(uiOrigin::Window);
+    beginPaint(e, r);
+    auto cv = canvas();
+    cv->setBrushColor(T.win); cv->fillRectangle(r.X1, r.Y1, r.X2, r.Y2);
+    int gx = r.X1 + 34, gw = r.width() - 38, gy = r.Y1 + 4, gh = r.height() - 8;
+    auto Y = [&](float dbm) { float v = (dbm + 130) / 100; v = v < 0 ? 0 : v > 1 ? 1 : v; return gy + gh - 1 - (int)(v * (gh - 1)); };   // -130 .. -30
+    char b[16];
+    cv->setPenColor(T.text); cv->setBrushColor(T.win);
+    for (int d = -120; d <= -40; d += 40) {
+      int y = Y(d); cv->setPenColor(T.face); cv->drawLine(gx, y, gx + gw - 1, y);
+      cv->setPenColor(T.text); snprintf(b, sizeof(b), "%d", d); cv->drawText(&FONT_std_12, r.X1 + 2, y - 6, b);
+    }
+    rf::TestPkt p[60]; int n;
+    { std::lock_guard<std::mutex> lk(rf::gMx); n = rf::gTest.recentN; for (int k = 0; k < n; ++k) p[k] = rf::gTest.recent[(rf::gTest.recentHead - n + k + 60) % 60]; }
+    if (!n) { cv->drawText(&FONT_std_12, gx + 8, gy + gh / 2 - 6, "Each packet heard shows here: signal strength (dBm), oldest left."); return; }
+    int bw = imax(2, gw / 60);
+    for (int k = 0; k < n; ++k) {
+      int x = gx + k * bw, y = Y(p[k].rssi);
+      float t = (p[k].rssi + 125) / 100.0f;
+      cv->setBrushColor(rfHeat(t < 0 ? 0 : t > 1 ? 1 : t));
+      cv->fillRectangle(x, y, x + bw - 2, gy + gh - 1);
+      if (k && p[k].seq > p[k - 1].seq + 1) { cv->setPenColor(RF_RED); cv->drawLine(x - 1, gy, x - 1, gy + gh - 1); }   // missed packets before this one
+    }
+  }
+};
+
+class TestSignalApp : public AppFrame {
+public:
+  static AppFrame * inst;
+  uiButton * sendTab, * hearTab, * goBtn, * freqBtn[4], * bwBtn, * patBtn, * pwrBtn, * evBtn;
+  uiLabel * freqL, * big, * line2, * line3, * note, * patL, * pwrL, * evL;
+  TestRssiChart * chart;
+  bool hearing = false;
+  uint32_t startedAt = 0;
+  static const uint32_t SEND_LIMIT_MS = 10 * 60 * 1000;
+
+  TestSignalApp() : AppFrame("Test Signal  900 MHz", nextPos(460, 330), Size(460, 330), &inst) {
+    sendTab = button("Send", cx, cy, 70);
+    sendTab->onClick = [this]() { setTab(false); };
+    hearTab = button("Hear", cx + 74, cy, 70);
+    hearTab->onClick = [this]() { setTab(true); };
+    goBtn = button("Start", cx + 360, cy, 82);
+    goBtn->onClick = [this]() { startStop(); };
+    int y = cy + 32;
+    label("Frequency", cx, y + 4, 80, 16);
+    static const int steps[4] = { -10, -1, 1, 10 };
+    static const char * st[4] = { "<<", "<", ">", ">>" };
+    for (int i = 0; i < 4; ++i) {
+      freqBtn[i] = button(st[i], cx + 84 + i * 36 + (i >= 2 ? 104 : 0), y, 32);
+      int d = steps[i]; freqBtn[i]->onClick = [this, d]() { nudge(d); };
+    }
+    freqL = label("", cx + 160, y + 2, 100, 18); freqL->labelStyle().textFont = &FONT_std_14;
+    bwBtn = button("", cx + 340, y, 102);
+    bwBtn->onClick = [this]() { rf::gTestCfg.bwKHz = rf::gTestCfg.bwKHz == 500 ? 125 : 500; changed(); };
+    y += 28;
+    patL = label("Pattern", cx, y + 4, 80, 16);
+    patBtn = button("", cx + 84, y, 170);
+    patBtn->onClick = [this]() { rf::gTestCfg.pattern = (rf::gTestCfg.pattern + 1) % 3; changed(); };
+    y += 28;
+    pwrL = label("Power", cx, y + 4, 80, 16);
+    pwrBtn = button("", cx + 84, y, 170);
+    pwrBtn->onClick = [this]() { cyclePower(); };
+    evL = label("Every", cx + 262, y + 4, 40, 16);
+    evBtn = button("", cx + 304, y, 70);
+    evBtn->onClick = [this]() { static const int ev[] = { 250, 500, 1000, 2000, 5000 }; int i = 0; while (i < 5 && ev[i] != rf::gTestCfg.everyMs) ++i; rf::gTestCfg.everyMs = ev[(i + 1) % 5]; changed(); };
+    y += 34;
+    big = label("", cx, y, 440, 22); big->labelStyle().textFont = &FONT_std_18;
+    line2 = label("", cx, y + 24, 440, 16); line2->labelStyle().textFont = &FONT_std_12;
+    line3 = label("", cx, y + 40, 440, 16); line3->labelStyle().textFont = &FONT_std_12;
+    chart = new TestRssiChart(this, Point(cx, y + 60), Size(440, 70));
+    note = label("", cx, y + 134, 440, 30); note->labelStyle().textFont = &FONT_std_12;
+    static bool first = true;
+    if (first) { rf::gTestCfg.outDbm = rf::testOutMin(); first = false; }   // starts on Low
+    setTab(false);
+    startTimer(500);
+    onTimer = [this](uiTimerHandle) { tick(); };
+  }
+  void onClosing() override {
+    if (rf::mode() == rf::Mode::TestTx || rf::mode() == rf::Mode::TestRx) rf::setMode(rf::Mode::Off);
+  }
+  bool running() { return rf::mode() == (hearing ? rf::Mode::TestRx : rf::Mode::TestTx); }
+  void setTab(bool h) {
+    if (running()) rf::setMode(rf::Mode::Off);       // switching sides stops the other one
+    hearing = h;
+    for (auto bt : { sendTab, hearTab }) { bool on = (bt == hearTab) == h; bt->buttonStyle().backgroundColor = on ? T.accent : T.face; bt->buttonStyle().textColor = on ? T.accentText : T.text; bt->repaint(); }
+    for (auto c : std::initializer_list<uiWindow *>{ patBtn, pwrBtn, evBtn, patL, pwrL, evL }) gApp->showWindow(c, !h);
+    gApp->showWindow(chart, h);
+    note->setText(h ? "Set the same frequency and width as the board that's sending (on one frequency).\nMissed packets show as red lines in the graph."
+                    : "Another board hears it in Band Watch, RF Sweep, Meter Traffic, or Test Signal > Hear.\nSending stops by itself after 10 minutes.");
+    rf::testChanged();
+    showSettings(); tick();
+  }
+  void changed() { rf::testChanged(); showSettings(); }
+  void nudge(int d) { rf::gTestCfg.ch = (rf::gTestCfg.ch + d + rf::NCH) % rf::NCH; changed(); }
+  void cyclePower() {
+    int lo = rf::testOutMin(), hi = rf::testOutMax(), mid = (lo + hi) / 2;
+    int & o = rf::gTestCfg.outDbm;
+    o = o < mid ? mid : o < hi ? hi : lo;
+    changed();
+  }
+  void showSettings() {
+    char b[64];
+    snprintf(b, sizeof(b), "%.1f MHz", rf::chFreq(rf::gTestCfg.ch)); freqL->setText(b); freqL->repaint();
+    bwBtn->setText(rf::gTestCfg.bwKHz == 500 ? "500 kHz wide" : "125 kHz wide"); bwBtn->repaint();
+    static const char * pn[3] = { "One frequency", "Hop around the band", "Step up the band" };
+    patBtn->setText(pn[rf::gTestCfg.pattern]); patBtn->repaint();
+    int o = rf::gTestCfg.outDbm, lo = rf::testOutMin(), hi = rf::testOutMax();
+    snprintf(b, sizeof(b), "%s  ~%d dBm", o <= lo ? "Low" : o >= hi ? "High" : "Medium", o); pwrBtn->setText(b); pwrBtn->repaint();
+    snprintf(b, sizeof(b), "%g s", rf::gTestCfg.everyMs / 1000.0); evBtn->setText(b); evBtn->repaint();
+  }
+  void startStop() {
+    if (running()) { rf::setMode(rf::Mode::Off); tick(); return; }
+    if (!rfNeedRadio("Test Signal")) return;
+    rf::testChanged();
+    rf::setMode(hearing ? rf::Mode::TestRx : rf::Mode::TestTx);
+    startedAt = millis();
+    tick();
+  }
+  void tick() {
+    bool on = running();
+    if (on && !hearing && millis() - startedAt > SEND_LIMIT_MS) { rf::setMode(rf::Mode::Off); on = false; line3->setText("Stopped after 10 minutes. Press Start to send again."); line3->repaint(); }
+    goBtn->setText(on ? "Stop" : "Start");
+    goBtn->buttonStyle().backgroundColor = on ? (hearing ? T.accent : RF_RED) : T.face;
+    goBtn->buttonStyle().textColor = on ? RGB888(255, 255, 255) : T.text;
+    goBtn->repaint();
+    rf::TestStats t;
+    { std::lock_guard<std::mutex> lk(rf::gMx); t = rf::gTest; }
+    char b[160];
+    if (!hearing) {
+      if (on) {
+        snprintf(b, sizeof(b), "Sending: %u packets", (unsigned)t.sent); big->setText(b);
+        snprintf(b, sizeof(b), "Last one on %.1f MHz, %d kHz wide, ~%d dBm%s", rf::chFreq(t.txCh), rf::gTestCfg.bwKHz, rf::gTestCfg.outDbm, t.txFail ? "  (some failed to send)" : "");
+        line2->setText(b);
+        unsigned left = (SEND_LIMIT_MS - imin(SEND_LIMIT_MS, millis() - startedAt)) / 1000;
+        snprintf(b, sizeof(b), "Stops by itself in %u:%02u", left / 60, left % 60); line3->setText(b);
+      } else if (rf::mode() != rf::Mode::Off) {
+        big->setText("Another RF app has the radio"); line2->setText("Close it (or press Start here to take the radio)."); 
+      } else { big->setText("Not sending"); line2->setText(t.sent ? "" : "Press Start to send test packets."); }
+    } else {
+      if (on && t.heard) {
+        uint32_t total = t.heard + t.lost;
+        snprintf(b, sizeof(b), "Heard %u of %u  (%u%%)", (unsigned)t.heard, (unsigned)total, (unsigned)(100 * t.heard / imax(1, (int)total)));
+        big->setText(b);
+        snprintf(b, sizeof(b), "Last: %.0f dBm, SNR %.1f dB, %.1f s ago.  Average %.0f dBm (%.0f to %.0f)",
+                 t.rssi, t.snr, (millis() - t.lastHeardMs) / 1000.0, t.rssiSum / t.heard, t.rssiMin, t.rssiMax);
+        line2->setText(b);
+        snprintf(b, sizeof(b), "From board %04X sending ~%d dBm%s", t.from, t.fromDbm, t.bad ? "  (and some garbled packets)" : "");
+        line3->setText(b);
+      } else if (on) {
+        snprintf(b, sizeof(b), "Listening on %.1f MHz...", rf::chFreq(rf::gTestCfg.ch)); big->setText(b);
+        line2->setText(t.bad ? "Garbled packets only so far: check the width matches." : "Nothing yet. Check the other board is sending on this frequency and width.");
+        line3->setText("");
+      } else if (rf::mode() != rf::Mode::Off) {
+        big->setText("Another RF app has the radio"); line2->setText("Close it (or press Start here to take the radio)."); line3->setText("");
+      } else { big->setText("Not listening"); line2->setText("Press Start to listen for test packets."); line3->setText(""); }
+      chart->repaint();
+    }
+    big->repaint(); line2->repaint(); line3->repaint();
+  }
+};
+AppFrame * TestSignalApp::inst = nullptr;
+void openTestSignal() { if (!TestSignalApp::inst) new TestSignalApp(); TestSignalApp::inst->open(); }
+
 // ====================================================================== GPS
 class GpsApp : public AppFrame {
 public:
