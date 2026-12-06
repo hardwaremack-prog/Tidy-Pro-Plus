@@ -6,6 +6,7 @@
 #include "mbedtls/gcm.h"
 #include "mbedtls/base64.h"
 #include "esp_random.h"
+#include <Preferences.h>
 
 namespace lj {                                   // a small JSON reader / writer
 struct P { const char * s; const char * e; };
@@ -260,20 +261,36 @@ static bool deriveKeyUI(const std::string & pw, const uint8_t * salt, size_t sal
   j->pw = pw; memcpy(j->salt, salt, saltLen); j->saltLen = saltLen; j->iter = iter; j->done = 0; j->err = 0;
   // priority 0: shares the CPU with the idle task, so the watchdog stays happy and the screen stays responsive
   if (xTaskCreatePinnedToCore(kdfTask, "latchkdf", 4096, j, 0, nullptr, 1) != pdPASS) { delete j; return false; }
-  const int W = 360, H = 110;
+  // How long it'll take: learned from the last unlock (ms per 1,000 rounds, kept), 25 s the first time
+  uint32_t est = 25000;
+  {
+    Preferences pr; pr.begin("latch", true);
+    uint32_t per1k = pr.getUInt("msper1k", 0);
+    pr.end();
+    if (per1k) est = (uint32_t)((uint64_t)per1k * iter / 1000);
+    est = std::max<uint32_t>(est, 1000);
+  }
+  const int W = 360, H = 120;
   auto f = new uiFrame(gApp->rootWindow(), "Latch", Point((SCREEN_W - W) / 2, (SCREEN_H - 22 - H) / 2), Size(W, H), false);
   applyStyle(f);
   f->frameProps().resizeable = false; f->frameProps().hasMaximizeButton = false; f->frameProps().hasMinimizeButton = false; f->frameProps().hasCloseButton = false;
   Point o = clientOrigin(f);
   auto l = S(new uiLabel(f, "Working out the key...", Point(o.X + 10, o.Y + 10), Size(W - 30, 18)));
-  auto l2 = S(new uiLabel(f, "", Point(o.X + 10, o.Y + 34), Size(W - 30, 18)));
+  auto bar = S(new uiProgressBar(f, Point(o.X + 10, o.Y + 34), Size(W - 40, 16)));
+  bar->progressBarProps().showPercentage = false;
+  bar->progressBarStyle().backgroundColor = T.win;
+  bar->progressBarStyle().foregroundColor = T.accent;
+  auto l2 = S(new uiLabel(f, "", Point(o.X + 10, o.Y + 56), Size(W - 30, 18)));
   l2->labelStyle().textFont = &FONT_std_12;
   uint32_t t0 = millis();
   f->onTimer = [&](uiTimerHandle) {
+    uint32_t el = millis() - t0;
     char b[80];
-    snprintf(b, sizeof(b), "%u s  (%u rounds - the ESP32 takes a while)", (unsigned)((millis() - t0) / 1000), (unsigned)iter);
+    if (j->done) { bar->setPercentage(100); f->exitModal(1); return; }
+    bar->setPercentage((int)std::min<uint32_t>(99, el * 100 / est));        // (holds at 99 if it runs long)
+    if (el < est) snprintf(b, sizeof(b), "%u of about %u s  (%u rounds)", (unsigned)(el / 1000), (unsigned)((est + 999) / 1000), (unsigned)iter);
+    else snprintf(b, sizeof(b), "%u s - nearly there...  (%u rounds)", (unsigned)(el / 1000), (unsigned)iter);
     l2->setText(b); l2->repaint();
-    if (j->done) f->exitModal(1);
   };
   auto t = gApp->setTimer(f, 500);
   (void)l;
@@ -282,6 +299,12 @@ static bool deriveKeyUI(const std::string & pw, const uint8_t * salt, size_t sal
   gApp->destroyWindow(f);
   while (!j->done) delay(20);
   bool ok = j->err == 0;
+  if (ok && iter >= 1000) {                     // remember how long it took, so the bar is right next time
+    uint32_t took = millis() - t0;
+    Preferences pr; pr.begin("latch", false);
+    pr.putUInt("msper1k", (uint32_t)((uint64_t)took * 1000 / iter));
+    pr.end();
+  }
   if (ok) memcpy(key, j->key, 32);
   memset(j->key, 0, 32);
   for (auto & c : j->pw) c = 0;
@@ -351,7 +374,9 @@ public:
   uint32_t lastUse = 0;
   uiListBox * list;
   uiTextEdit * fTitle, * fUser, * fPass, * fUrl, * fNotes, * fExp, * search;
-  uiButton * groupBtn, * showBtn, * entryGroupBtn;
+  uiButton * showBtn;
+  uiComboBox * groupBox, * entryGroupBox;   // dropdowns: which group the list shows, and this entry's group
+  bool m_fillingGroups = false;
   uiLabel * status, * nameLbl;
   int entryGroup = 0;
 
@@ -362,8 +387,9 @@ public:
     button("Lock", cx + 188, cy, 50)->onClick = [this]() { lock(); };
     nameLbl = label("No vault open", cx + 246, cy + 3, 360, 18);
     int y = cy + 30;
-    groupBtn = button("All entries", cx, y, 160);
-    groupBtn->onClick = [this]() { nextGroup(); };
+    groupBox = combo(cx, y, 160, 200);
+    groupBox->onChange = [this]() { if (!m_fillingGroups) setGroup(groupBox->selectedItem() - 1); };
+    groupBox->setText("All entries");
     search = edit("", cx + 166, y, 80);
     search->onChange = [this]() { fill(); };
     list = S(new uiListBox(this, Point(cx, y + 28), Size(246, 300)));
@@ -383,10 +409,10 @@ public:
     row("Expires", y + 150); fExp = edit("", rx + lw, y + 150, 110);
     label("YYYY-MM-DD", rx + lw + 116, y + 154, 100, 16)->labelStyle().textFont = &FONT_std_12;
     row("Group", y + 180);
-    entryGroupBtn = button("", rx + lw, y + 180, 160);
-    entryGroupBtn->onClick = [this]() { if (!v.groups.empty()) { entryGroup = (entryGroup + 1) % v.groups.size(); showEntryGroup(); } };
+    entryGroupBox = combo(rx + lw, y + 180, 180, 140);
+    entryGroupBox->onChange = [this]() { int i = entryGroupBox->selectedItem(); if (!m_fillingGroups && i >= 0 && i < (int)v.groups.size()) { touch(); entryGroup = i; } };
     button("Add new", rx, y + 216, 80, 26)->onClick = [this]() { newEntry(); };
-    button("Keep changes", rx + 86, y + 216, 106, 26)->onClick = [this]() { apply(); };
+    button("Save", rx + 86, y + 216, 106, 26)->onClick = [this]() { apply(); if (v.open && dirty) save(); };   // keeps it and writes the vault
     button("Delete", rx + 198, y + 216, 70, 26)->onClick = [this]() { del(); };
     status = label("Open a .latch vault from your Latch app, or make a new one.", cx, cy + 394, 612, 16);
     status->labelStyle().textFont = &FONT_std_12;
@@ -410,6 +436,7 @@ public:
     memset(v.key, 0, 32);
     shown.clear();
     list->items().clear(); list->repaint();
+    group = -1; fillGroups();                    // (locked: the group names go too)
     clearFields();
   }
   void lock() {
@@ -429,7 +456,17 @@ public:
     std::string p = askFile("Open vault (.latch)", "Open", "", path.empty() ? documentsDir() : dirOf(path));
     if (p.empty()) return;
     long sz = fileSize(p.c_str());
-    if (sz <= 0 || (size_t)sz * 3 + 30000 > ramBiggest()) { gApp->messageBox("Latch", "That vault is too big for the free memory (close other apps).", "OK", nullptr, nullptr, uiMessageBoxIcon::Error); return; }
+    // What opening really takes: the file in one piece (the biggest single block), and about three times its
+    // size altogether (the file, its decoded copy, the unlocked text) plus ~12 KB for the key work and its
+    // window. (It used to ask for all of that, +30 KB, as ONE piece - more than the board ever has free.)
+    size_t needAll = (size_t)sz * 3 + 12000, needBlock = (size_t)sz + 2048;
+    if (sz <= 0 || needAll > ramFree() || needBlock > ramBiggest()) {
+      char m[160];
+      snprintf(m, sizeof(m), "Not enough free memory to open this vault: it needs about %u KB (%u KB free now). Close other apps or press Optimize.",
+               (unsigned)((needAll + 1023) / 1024), (unsigned)(ramFree() / 1024));
+      gApp->messageBox("Latch", m, "OK", nullptr, nullptr, uiMessageBoxIcon::Error);
+      return;
+    }
     std::string file;
     if (!readFileStr(p.c_str(), file, sz + 16)) { gApp->messageBox("Latch", "Couldn't read that file.", "OK", nullptr, nullptr, uiMessageBoxIcon::Error); return; }
     std::string fmt, saltB, ivB, dataB; long iter = 0;
@@ -468,10 +505,43 @@ public:
   }
   size_t saltLen = 16;
 
+  // a dropdown in the theme's colours (pick only - no typing)
+  uiComboBox * combo(int x, int y, int w, int listH) {
+    auto c = new uiComboBox(this, Point(x, y), Size(w, 22), listH);
+    c->items().takeStrings();
+    c->textEditProps().allowEdit = false;
+    c->textEditStyle().backgroundColor = c->textEditStyle().mouseOverBackgroundColor = c->textEditStyle().focusedBackgroundColor = T.win;
+    c->textEditStyle().textColor = T.text;
+    c->listBoxStyle().backgroundColor = c->listBoxStyle().focusedBackgroundColor = T.win;
+    c->listBoxStyle().selectedBackgroundColor = c->listBoxStyle().focusedSelectedBackgroundColor = T.accent;
+    c->listBoxStyle().textColor = T.text;
+    c->listBoxStyle().selectedTextColor = T.accentText;
+    c->comboBoxStyle().buttonBackgroundColor = T.face;
+    c->comboBoxStyle().buttonColor = T.text;
+    return c;
+  }
+  void fillGroups() {
+    m_fillingGroups = true;
+    groupBox->items().clear(); entryGroupBox->items().clear();
+    groupBox->items().append("All entries");
+    for (auto & g : v.groups) { groupBox->items().append(g.name.c_str()); entryGroupBox->items().append(g.name.c_str()); }
+    groupBox->selectItem(v.open ? group + 1 : 0);
+    if (!v.open) groupBox->setText("All entries");
+    m_fillingGroups = false;
+    groupBox->repaint(); entryGroupBox->repaint();
+  }
+  void setGroup(int g) {
+    if (!v.open) return;
+    touch();
+    group = g >= 0 && g < (int)v.groups.size() ? g : -1;
+    fill();
+  }
+
   void opened() {
     touch();
     nameLbl->setText((v.name + "  (" + baseName(path.empty() ? std::string("not saved yet") : path) + ")").c_str()); nameLbl->repaint();
-    groupBtn->setText("All entries"); groupBtn->repaint();
+    group = -1;
+    fillGroups();
     fill();
     clearFields();
     char b[64]; snprintf(b, sizeof(b), "%d entries. Locks itself after 5 minutes without use.", (int)v.entries.size());
@@ -496,11 +566,13 @@ public:
     LGroup bin; bin.id = latchUid(); bin.name = "Recycle Bin"; bin.icon = "\xF0\x9F\x97\x91\xEF\xB8\x8F"; bin.bin = true; v.groups.push_back(bin);
     v.open = true; path.clear(); dirty = true;
     opened();
-    say("New vault. Add entries, then Save it (pick a name ending in .latch).");
+    // saved straight away: pick where it goes now, so the vault file exists from the start
+    if (save()) say("New vault saved. Add new, fill in the boxes, then Save.");
+    else say("New vault - not saved yet. Save picks where it goes (a name ending in .latch).");
   }
 
   bool save() {
-    if (!v.open) return false;
+    if (!needVault()) return false;
     apply(true);
     if (path.empty()) {
       std::string p = askFile("Save vault", "Save", "vault.latch", documentsDir());
@@ -531,7 +603,7 @@ public:
     if (!v.open) return;
     touch();
     group = group + 1 >= (int)v.groups.size() ? -1 : group + 1;
-    groupBtn->setText(group < 0 ? "All entries" : v.groups[group].name.c_str()); groupBtn->repaint();
+    m_fillingGroups = true; groupBox->selectItem(group + 1); m_fillingGroups = false;
     fill();
   }
 
@@ -554,7 +626,10 @@ public:
   }
 
   void showEntryGroup() {
-    entryGroupBtn->setText(v.groups.empty() ? "" : v.groups[entryGroup].name.c_str()); entryGroupBtn->repaint();
+    m_fillingGroups = true;
+    if (v.groups.empty()) entryGroupBox->setText(""); else entryGroupBox->selectItem(entryGroup);
+    m_fillingGroups = false;
+    entryGroupBox->repaint();
   }
   void pick(int i) {
     touch();
@@ -569,21 +644,32 @@ public:
   }
   static std::string txt(uiTextEdit * e) { return e->text() ? e->text() : ""; }
 
+  // no vault open: say so (these buttons used to do nothing at all, and what was typed was lost)
+  bool needVault() {
+    if (v.open) return true;
+    gApp->messageBox("Latch", path.empty() ? "Open a vault or make a New vault first." : "The vault is locked. Open it again first (Open, then your master password).",
+                     "OK", nullptr, nullptr, uiMessageBoxIcon::Warning);
+    return false;
+  }
+  int firstNonBin() { for (size_t i = 0; i < v.groups.size(); ++i) if (!v.groups[i].bin) return i; return 0; }
+
   void newEntry() {
-    if (!v.open) return;
+    if (!needVault()) return;
     touch();
     clearFields();
-    entryGroup = group >= 0 && !v.groups[group].bin ? group : 0;
+    // never the Recycle Bin ("All entries" hides it): a vault from the PC can list the bin first
+    entryGroup = group >= 0 && !v.groups[group].bin ? group : firstNonBin();
     showEntryGroup();
     gApp->setFocusedWindow(fTitle);
-    say("Fill in the boxes, then Keep changes.");
+    say("Fill in the boxes, then Save.");
   }
   // keep what's in the boxes (quiet = from Save: only if something was typed)
   void apply(bool quiet = false) {
-    if (!v.open) return;
+    if (!v.open) { if (!quiet) needVault(); return; }
     touch();
     std::string t = txt(fTitle), u = txt(fUser), pw = txt(fPass), url = txt(fUrl), n = txt(fNotes), ex = txt(fExp);
     if (sel < 0 && t.empty() && u.empty() && pw.empty()) { if (!quiet) say("Type a title first."); return; }
+    if (sel < 0 && !v.groups.empty() && v.groups[entryGroup].bin) entryGroup = firstNonBin();   // a new one isn't binned
     std::string gid = v.groups.empty() ? "" : v.groups[entryGroup].id;
     if (sel >= 0) {
       auto & e = v.entries[sel];
@@ -634,7 +720,7 @@ public:
     std::string p;
     for (int i = 0; i < 20; ++i) p += SETS[esp_random() % n];
     fPass->setText(p.c_str()); fPass->repaint();
-    say("New 20-character password. Keep changes to use it.");
+    say("New 20-character password. Save to use it.");
   }
 
   bool canClose() override {

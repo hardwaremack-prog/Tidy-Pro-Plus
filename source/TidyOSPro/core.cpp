@@ -19,6 +19,7 @@
 #include <SD.h>
 #include "driver/gpio.h"
 #include "esp_bt.h"
+#include "esp_freertos_hooks.h"
 #include "core.h"
 #include "stream.h"
 #include "input.h"
@@ -65,6 +66,9 @@ void settingsLoad()
   gSet.meshOn    = s_prefs.getBool("mesh", false);
   gSet.mesh900   = s_prefs.getBool("m900", true);
   gSet.ledOn     = s_prefs.getBool("led", false);
+  gSet.newsOn    = s_prefs.getBool("newson", true);
+  gSet.cpuGraph  = s_prefs.getBool("cpugraph", true);
+  gSet.shotFlash = s_prefs.getBool("shotflash", false);
   gSet.shelfOn   = s_prefs.getBool("shelf", false);
   gSet.gpsOn     = s_prefs.getBool("gps", true);
   gSet.oledSleep = s_prefs.getBool("oledslp", true);
@@ -106,6 +110,9 @@ void settingsSave()
   s_prefs.putBool("mesh", gSet.meshOn);
   s_prefs.putBool("m900", gSet.mesh900);
   s_prefs.putBool("led", gSet.ledOn);
+  s_prefs.putBool("newson", gSet.newsOn);
+  s_prefs.putBool("cpugraph", gSet.cpuGraph);
+  s_prefs.putBool("shotflash", gSet.shotFlash);
   s_prefs.putBool("shelf", gSet.shelfOn);
   s_prefs.putBool("gps", gSet.gpsOn);
   s_prefs.putBool("oledslp", gSet.oledSleep);
@@ -132,6 +139,41 @@ std::string dataPath(const char * name)
 {
   if (gSDMounted) return std::string(SD_MOUNT "/tidyos/") + name;
   return std::string(FLASH_HOME "/") + name;
+}
+
+// The board's storage (FAT) has real folders and long names, so these are simple here (TidyOS-ESP32's
+// SPIFFS needs more: no folders, 31-character names). Kept so code shared with TidyOS reads the same.
+bool makeFolder(const std::string & path) { return mkdir(path.c_str(), 0775) == 0 || errno == EEXIST; }
+bool removeFolder(const std::string & path) { return rmdir(path.c_str()) == 0; }
+std::string flashFolder(const char * name)          // a folder in TidyOS Pro's own storage (made if it isn't there)
+{
+  std::string p = std::string(FLASH_HOME "/") + name;
+  makeFolder(p);
+  return p;
+}
+std::string fitFlashName(const std::string & path) { return path; }
+
+// file names are UTF-8 ("é" is two bytes); TidyOS's fonts have the Latin-1 letters, one byte each. Anything
+// outside Latin-1 shows as "?".
+std::string toLatin1(const char * s)
+{
+  std::string o;
+  const uint8_t * p = (const uint8_t *)s;
+  while (*p) {
+    uint8_t c = *p;
+    if (c < 0x80) { o += (char)c; ++p; continue; }
+    int n = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
+    uint32_t cp = n == 1 ? (c & 0x1F) : n == 2 ? (c & 0x0F) : (c & 0x07);
+    bool ok = n > 0;
+    for (int i = 1; i <= n && ok; ++i) { if ((p[i] & 0xC0) != 0x80) ok = false; else cp = (cp << 6) | (p[i] & 0x3F); }
+    if (!ok) { o += (char)c; ++p; continue; }         // not UTF-8 after all (already Latin-1): keep it
+    o += cp < 0x100 ? (char)cp : cp == 0x2018 || cp == 0x2019 ? '\'' : cp == 0x201C || cp == 0x201D ? '"' : cp == 0x2013 || cp == 0x2014 ? '-' : '?';
+    p += n + 1;
+  }
+  // names copied through a program that encoded them twice ("FÃ¼r" for "Für"): undo the second layer too
+  for (size_t i = 0; i + 1 < o.size(); ++i)
+    if (((uint8_t)o[i] == 0xC2 || (uint8_t)o[i] == 0xC3) && ((uint8_t)o[i + 1] & 0xC0) == 0x80) return toLatin1(o.c_str());
+  return o;
 }
 
 std::string documentsDir()
@@ -361,23 +403,92 @@ bool storageFree(int64_t & freeB, bool & sd)
   return false;
 }
 
+// ---- the taskbar's CPU history: each core's idle task counts while it has nothing to do; a second with
+// fewer counts than the quietest second seen = that much busier. 40 seconds kept (one byte each).
+static volatile uint32_t s_cpuIdle[2] = { 0, 0 };
+static bool cpuIdle0() { s_cpuIdle[0]++; return false; }
+static bool cpuIdle1() { s_cpuIdle[1]++; return false; }
+static const int CPU_HIST = 40;
+static uint8_t s_cpuHist[CPU_HIST];             // percent, oldest first
+static Rect s_cpuBox;                           // where it's drawn (a click opens Task Manager)
+static void cpuSample()                         // once a second
+{
+  static uint32_t last[2] = { 0, 0 };
+  static float most[2] = { 0, 0 };
+  static bool started = false;
+  if (!gSet.cpuGraph) return;                   // switched off
+  if (!started) {
+    started = true;
+    esp_register_freertos_idle_hook_for_cpu(cpuIdle0, 0);
+    esp_register_freertos_idle_hook_for_cpu(cpuIdle1, 1);
+    last[0] = s_cpuIdle[0]; last[1] = s_cpuIdle[1];
+    return;
+  }
+  float sum = 0;
+  for (int c = 0; c < 2; ++c) {
+    uint32_t now = s_cpuIdle[c], d = now - last[c];
+    last[c] = now;
+    if (d > most[c]) most[c] = d;
+    sum += most[c] > 1 ? 100.0f * (1.0f - d / most[c]) : 0;
+    most[c] *= 0.9995f;                         // slowly forget, in case the quietest second was unusual
+  }
+  memmove(s_cpuHist, s_cpuHist + 1, CPU_HIST - 1);
+  s_cpuHist[CPU_HIST - 1] = (uint8_t)imax(0, imin(100, (int)(sum / 2 + 0.5f)));
+}
+
 static int s_clockX = 0;                  // where the bar's clock starts (it moves with the seconds)
 static Rect s_optBtn;             // the Optimize button (before the RAM text)
 static int s_ramEnd = 0;          // where the RAM text ends
 static std::string s_optMsg;      // what Optimize did (shown for a few seconds)
 static uint32_t s_optUntil = 0;
-static void optimizeRam()
+// Optimize: let go of everything that isn't needed right now. Shelf messages, the Coms mesh and
+// file sharing are paused (open Messages, switch them on, or restart to bring them back).
+static int optimizeRam()
 {
   size_t before = ramFree();
   WiFi.scanDelete();              // old network lists
   screenTrim();                   // idle web connections; the setup hotspot when it's not needed
-  vTaskDelay(pdMS_TO_TICKS(400)); // closed connections hand their memory back
+  std::string paused;
+  if (msgPause()) paused = "messages";
+  if (fileServerPause()) paused += paused.empty() ? "sharing" : ", sharing";
+  vTaskDelay(pdMS_TO_TICKS(400)); // closed connections and ended tasks hand their memory back
   int freed = ((int)ramFree() - (int)before) / 1024;
-  char b[64];
-  if (freed > 0) snprintf(b, sizeof(b), "Optimized: %dK freed - RAM %uK", freed, (unsigned)(ramFree() / 1024));
+  char b[96];
+  if (freed > 0 && !paused.empty())
+    snprintf(b, sizeof(b), "Optimized: %dK freed (paused %s) - RAM %uK", freed, paused.c_str(), (unsigned)(ramFree() / 1024));
+  else if (freed > 0) snprintf(b, sizeof(b), "Optimized: %dK freed - RAM %uK", freed, (unsigned)(ramFree() / 1024));
   else snprintf(b, sizeof(b), "Already tidy - RAM %uK (close apps to free more)", (unsigned)(ramFree() / 1024));
   s_optMsg = b;
-  s_optUntil = millis() + 5000;
+  s_optUntil = millis() + 6000;
+  Serial.printf("[TidyOS] %s\n", b);
+  return freed;
+}
+// Music (and full-colour pictures) go to the browser through the file server: its 8 KB task plus a
+// request's buffers, ~16 KB. Started with a game open it could leave only a few KB, and then the board
+// can't even talk to the browser (3.0.6 log: 31K to 3K playing Drill with MIDI). Make room first, like
+// Optimize (pauses messages and the mesh); false if there still isn't enough.
+bool ramForMedia()
+{
+  const size_t need = 30 * 1024;
+  if (fileServerRunning() || ramFree() >= need) return true;
+  optimizeRam();
+  bool ok = ramFree() >= need;
+  if (!ok) Serial.printf("[TidyOS] not enough memory for music: %uK free, needs %uK\n", (unsigned)(ramFree() / 1024), (unsigned)(need / 1024));
+  return ok;
+}
+
+// Joining the home Wi-Fi from the hotspot: logging in to the router takes memory that Shelf messages, the
+// Coms mesh and file sharing are holding, and with them running a board on the hotspot can run right out
+// (it froze at 2K free). Pause them first; true if messages were running (they come back once joined).
+bool ramFreeForJoin()
+{
+  size_t before = ramFree();
+  WiFi.scanDelete();
+  bool msgs = msgPause();
+  fileServerPause();
+  vTaskDelay(pdMS_TO_TICKS(300));
+  Serial.printf("[TidyOS] joining Wi-Fi: freed %dK first, RAM %uK\n", ((int)ramFree() - (int)before) / 1024, (unsigned)(ramFree() / 1024));
+  return msgs;
 }
 static void taskbarRepaint() { if (s_deskCtl) s_deskCtl->repaint(Rect(0, SCREEN_H - 20, SCREEN_W - 1, SCREEN_H - 1)); }
 volatile bool gStorageChanged = false;
@@ -770,16 +881,18 @@ std::string musicQuickVol(int d);
 std::string musicQuickNext();
 void musicQuickTick();
 extern volatile bool gMusicNextReq;   // screen.cpp
-#ifdef TIDYOS_PRO
-// a window (other than the desktop itself) is over the news line
-static bool tickerCovered()
+
+// a window (other than the desktop itself) is over this part of the desktop: don't redraw it unseen.
+// Redrawing the desktop redraws every window on top of that spot too, and a window that's in the middle
+// of something (Doodle's drag outline, a stroke not saved yet) loses it - the panel's once-a-second
+// refresh left dashes and gaps in Doodle pictures.
+static bool deskCovered(const Rect & k)
 {
-  Rect k = newsTickerRect();
   for (uiWindow * w = gApp->rootWindow()->firstChild(); w; w = w->next())
     if (w != s_deskCtl && w->state().visible && w->rect(uiOrigin::Screen).intersects(k)) return true;
   return false;
 }
-#endif
+static bool tickerCovered() { return deskCovered(newsTickerRect()); }
 
 class Desktop : public uiControl {
 public:
@@ -803,6 +916,7 @@ public:
       case UIEVT_MOUSEBUTTONDOWN:
         if (event->params.mouse.changedButton == 1) {
           int mx = event->params.mouse.status.X, my = event->params.mouse.status.Y;
+          if (my >= SCREEN_H - BAR_H && s_cpuBox.X2 > 0 && mx >= s_cpuBox.X1 && mx <= s_cpuBox.X2) { openSystem(); break; }   // CPU box: Task Manager
           if (my >= SCREEN_H - BAR_H && mx >= s_optBtn.X1 && mx <= s_optBtn.X2 && s_optBtn.X2 > 0) {
             optimizeRam();
             repaint(Rect(0, SCREEN_H - BAR_H, SCREEN_W - 1, SCREEN_H - 1));
@@ -871,9 +985,15 @@ public:
             Serial.printf("[TidyOS] open %s, free RAM %u (biggest %u)\n", ICONS[i].label, (unsigned)ramFree(), (unsigned)ramBiggest());
             int need = appNeedKB(ICONS[i].label);
             if (!appIsOpen(ICONS[i].label) && (int)(ramFree() / 1024) < need + 10) {
-              char m[100];
-              snprintf(m, sizeof(m), "%s needs ~%d KB, %u KB free. Close an app, or pick Black & white at start-up.",
-                       ICONS[i].label, need, (unsigned)(ramFree() / 1024));
+              optimizeRam();                        // not enough: free what isn't needed, then look again
+              repaint(Rect(0, SCREEN_H - BAR_H, SCREEN_W - 1, SCREEN_H - 1));
+            }
+            if (!appIsOpen(ICONS[i].label) && (int)(ramFree() / 1024) < need + 10) {
+              // (the app itself, plus 10 KB kept spare so the browser connection doesn't drop)
+              char m[200];
+              snprintf(m, sizeof(m), "%s needs about %d KB of free memory, and %u KB is free. Close an app%s.",
+                       ICONS[i].label, need + 10, (unsigned)(ramFree() / 1024),
+                       gColors > 2 ? ", or pick Black & white at start-up (frees about 38 KB)" : "");
               gApp->messageBox("Not enough memory", m, "OK", nullptr, nullptr, uiMessageBoxIcon::Warning);
             } else
               ICONS[i].open();
@@ -918,7 +1038,7 @@ public:
         }
         {                                           // the clock: repaint as soon as the second changes, so it blinks evenly
           time_t ns = time(nullptr);
-          if (ns != m_lastSec) { m_lastSec = ns; repaint(Rect(imax(0, s_clockX - 4), SCREEN_H - BAR_H, SCREEN_W - 1, SCREEN_H - 1)); }   // the seconds tick every second
+          if (ns != m_lastSec) { m_lastSec = ns; repaint(Rect(imax(0, s_clockX - 4 - (gSet.cpuGraph ? CPU_HIST + 12 : 0)), SCREEN_H - BAR_H, SCREEN_W - 1, SCREEN_H - 1)); }   // the seconds tick every second
         }
 #ifdef TIDYOS_PRO
         if (s_newsCount && !showingHint() && !tickerCovered()) { newsTickerStep(canvas()); repaint(newsTickerRect()); }   // rolling headlines, every 100 ms
@@ -927,19 +1047,23 @@ public:
 #endif
         if (++m_tick % 10) break;                   // the rest once a second (timer: 100 ms)
         netTick();
+        cpuSample();
         gHeapSnap = ramFree(); gMinHeapSnap = ramLowest();
-        if (m_tick % 300 == 0) Serial.printf("[TidyOS] still running: up %us, free RAM %uK\n", (unsigned)(millis() / 1000), (unsigned)(gHeapSnap / 1024));
+        if (m_tick % 300 == 0) Serial.printf("[TidyOS] still running: up %us, free RAM %uK (biggest %uK), %s, hotspot devices %d, browser %s\n",
+                                             (unsigned)(millis() / 1000), (unsigned)(gHeapSnap / 1024), (unsigned)(ramBiggest() / 1024),
+                                             WiFi.status() == WL_CONNECTED ? "on home Wi-Fi" : "not on home Wi-Fi",
+                                             screenApOn() ? WiFi.softAPgetStationNum() : 0, screenViewer() ? "on" : "off");
         if (m_tick % 50 == 0) repaint(Rect(0, SCREEN_H - BAR_H, SCREEN_W - 1, SCREEN_H - 1));   // the whole bar every 5 s
         {
           // refresh the welcome / pairing hint only when something changed
           std::string sig = inputStatus() + char('0' + inputKeyboards()) + char('0' + inputMice()) + (gSet.ssid.length() ? "w" : "-") + (netConnected() ? "c" : "-");
           int unread = msgUnreadTotal() + comsUnread();
           if (unread != m_unread) { m_unread = unread; for (int k = 0; k < NICONS; ++k) if (ICONS[k].open == openMessages) repaintIcon(k); }
-          if (sig != m_hintSig) {
+          if (sig != m_hintSig && !deskCovered(Rect(CELL_W * COLS + 16, 0, SCREEN_W - 1, SCREEN_H - BAR_H - 1))) {
             m_hintSig = sig;
             repaint(Rect(CELL_W * COLS + 16, 0, SCREEN_W - 1, SCREEN_H - BAR_H - 1));   // hint or panel
             m_panelSig = deskPanelSig();
-          } else if (!showingHint() && deskPanelSig() != m_panelSig) {
+          } else if (!showingHint() && deskPanelSig() != m_panelSig && !deskCovered(deskPanelRect())) {   // (catches up when uncovered)
             m_panelSig = deskPanelSig();
             repaint(deskPanelRect());
           }
@@ -1035,7 +1159,7 @@ private:
   void taskSlots(Canvas * cv, const char * ramText, int & x1, int & x2, std::vector<Rect> & out) {
     int by = SCREEN_H - BAR_H;
     x1 = s_ramX + cv->textExtent(&FONT_std_12, ramText) + 10;
-    x2 = (s_clockX > 0 ? s_clockX : SCREEN_W - cv->textExtent(&FONT_std_14, "12:00 PM")) - 16;
+    x2 = (s_clockX > 0 ? s_clockX : SCREEN_W - cv->textExtent(&FONT_std_14, "12:00 PM")) - 16 - (gSet.cpuGraph ? CPU_HIST + 12 : 0);   // (clock, CPU box)
     int n = s_minimized.size();
     if (!n || x2 - x1 < 30) return;
     int w = imin(80, (x2 - x1) / n);
@@ -1266,6 +1390,22 @@ private:
         snprintf(b, sizeof(b), "--:--");
         int w = cv->textExtent(&FONT_std_14, b);
         cv->drawText(&FONT_std_14, SCREEN_W - w - 8, by + 3, b);
+      }
+      s_cpuBox = Rect(0, 0, -1, -1);
+      if (gSet.cpuGraph) {                                // CPU history, left of the clock (click it: Task Manager)
+        int x2 = (s_clockX > 0 ? s_clockX : SCREEN_W - cv->textExtent(&FONT_std_14, "12:00 PM") - 8) - 8;
+        int x1 = x2 - (CPU_HIST + 1), y1 = by + 3, y2 = SCREEN_H - 3, h = y2 - y1 - 1;
+        s_cpuBox = Rect(x1, y1, x2, y2);
+        cv->setBrushColor(T.win);
+        cv->fillRectangle(s_cpuBox.X1, s_cpuBox.Y1, s_cpuBox.X2, s_cpuBox.Y2);
+        cv->setPenColor(T.accent);
+        for (int i = 0; i < CPU_HIST; ++i) {
+          int v = s_cpuHist[i] * h / 100;
+          if (v > 0) cv->drawLine(x1 + 1 + i, y2 - 1, x1 + 1 + i, y2 - v);
+        }
+        cv->setPenColor(T.shadow);
+        cv->drawRectangle(s_cpuBox.X1, s_cpuBox.Y1, s_cpuBox.X2, s_cpuBox.Y2);
+        cv->setPenColor(T.text);
       }
     }
   }
@@ -2269,7 +2409,10 @@ void applyStyle(uiObject * o)
     f->frameStyle().activeButtonColor              = T.accentText;
     f->frameStyle().mouseOverBackgroundButtonColor = T.win;
     f->frameStyle().mouseOverButtonColor           = T.text;
-    f->windowStyle().borderColor                   = T.face;
+    RGB888 edge = T.shadow == T.face ? T.text : T.shadow;
+    f->windowStyle().borderColor                   = edge;       // a thin grey outline: windows stand out from the
+    f->windowStyle().activeBorderColor             = edge;       // desktop and from each other (the blue title bar
+    f->windowStyle().focusedBorderColor            = edge;       // used to melt into the blue desktop)
     f->windowStyle().borderSize                    = 2;
   }
   if (t.uiScrollableControl) {

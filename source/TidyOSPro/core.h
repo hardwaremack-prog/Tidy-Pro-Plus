@@ -64,6 +64,9 @@ struct Settings {
 #ifdef TIDYOS_VGA_OUT
   bool vgaOn = true;      // XIAO: send the desktop to a VGA monitor too (start-up switch)
 #endif
+  bool newsOn = true;     // the news headlines on the desktop panel
+  bool cpuGraph = true;   // the CPU history box by the clock
+  bool shotFlash = false; // screenshots to the board's storage even with the SD card in
   bool tidyBands = false; // Tidy: shade every other row
   bool hotspot = false;   // keep the TidyOS hotspot running (devices join TidyOS directly)
   bool hotspotCell = false; // hotspot: let phones keep their own (cellular) internet; off = devices treat the hotspot as their network, so 10.1.1.250 always opens
@@ -95,10 +98,17 @@ int  batteryPct();       // battery %, or -1 on USB (no battery)
 void batteryRead();
 void settingsReset();
 void settingsSave();
+bool ramFreeForJoin();
+bool ramForMedia();                        // core.cpp: room for the music/picture server (Optimizes if short)                     // core.cpp: free memory before joining Wi-Fi from the hotspot
 
 // ---------------------------------------------------------------- storage
 // Where TidyOS keeps its own data files ("/SD/tidyos" or "/flash")
 std::string dataPath(const char * name);
+std::string fitFlashName(const std::string & path);  // shortens a too-long name on the flash (31 chars max)
+std::string flashFolder(const char * name);
+std::string toLatin1(const char * s);       // a UTF-8 name as TidyOS's fonts show it
+bool makeFolder(const std::string & path);    // works on the flash too (no real folders there)
+bool removeFolder(const std::string & path);
 std::string documentsDir();               // default folder for user documents
 bool  sdTurnOn();                          // mount the card now (and from now on); false if not found
 void  sdTurnOff();                         // unmount it now (and from now on); files go to internal flash
@@ -121,6 +131,7 @@ void openBrowser(const char * url = nullptr);
 void openFiles();
 void openSettings();
 void openSystem();
+void openAbout();               // clicking the TidyOS logo on the bar
 void openMessages();
 void openGames();
 RGB888 themePal(int i);          // the screen palette (index 0 = black, 1 = white ...)

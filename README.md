@@ -63,6 +63,44 @@ XIAO ESP32S3, 8 MB (partitions-xiao.csv)
 0x400000  ffat    3.9 MB  the board's file storage
 ```
 
+### 3.5.0: Band Watch, and everything new in TidyOS (ESP32) since 2.7.7
+
+* **Band Watch** (new field tool, with its own tick box in the flasher): a 900 MHz activity monitor in two windows.
+  *Band Watch* graphs how busy the whole 902-928 MHz band has been (share of the time something was sending, and the
+  strongest signal each second) for the last 2 min / 15 min / 1 h / 6 h / 24 h, with a "where in the band" history
+  underneath (a row per 10 s, 1 min or 5 min; colour = strength; click a column to pick it). *Band Hits* lists every
+  signal it picked up: frequency, strength in dBm with a bar, dB over the noise, width and time, newest first or
+  busiest first, and a big readout of the latest (or the one you click). **Listen** hands that channel to Meter
+  Traffic; **Save CSV** or **Log** (every signal as it arrives). It shares the sweep with RF Sweep and RF Exposure, and
+  keeps recording while minimised. Runs of neighbouring channels above noise + threshold in one sweep count as one
+  signal (its width shows).
+* **Spell check list packed** (front-coded, `tools/packdict.py`): the same 78,372 words and the same suggestions, in
+  360 KB instead of 850 KB. That's what makes room for the rest.
+* **From TidyOS 2.7.8 - 3.2.8:**
+  * **Wi-Fi:** says why joining fails ("Wrong password?", "Not found (2.4 GHz only)") and stops after 45 s so the hotspot stays
+    steady; keeps trying a saved Wi-Fi the router refused at first (10 s, 20 s, 40 s, then every minute); router
+    reasons 2 / 202 aren't called a wrong password; joining from the hotspot frees memory first; Connect switches
+    hotspot-only mode off; hotspot devices get addresses from a block picked at random each start (Windows refused
+    an address a phone was still holding).
+  * **The desktop page doesn't freeze** when TidyOS leaves its hotspot for your Wi-Fi: a 1 s heartbeat, and the page
+    shows where TidyOS went (with links, and goes there by itself). A `/ping` answer for that.
+  * **Optimize** pauses Shelf messages, the mesh and file sharing too, and runs by itself when an app won't fit;
+    the not-enough-memory message gives the real amount. Music makes room before it starts.
+  * **CPU graph** on the taskbar, left of the clock: the last 40 s of CPU use (click it for Task Manager; switch in
+    Switches).
+  * **Music:** the next song keeps your volume; a song that won't load or stalls moves on to the next.
+  * **Screenshots are PNGs** (about 10x smaller than BMP), whole screen or an area you drag, to the SD card or the
+    board's storage. **Files:** sizes on the right, free space to the KB, **BMP to PNG**, accented names shown properly.
+  * **Doodle:** solid thick strokes, the pencil follows Size, ovals while dragging, no stray bits in the browser,
+    saves and opens .png (PNGs made on a PC too).
+  * **Latch:** saves a new vault straight away, the entry's Save keeps it, groups are drop-downs, says how much
+    memory a vault needs, progress bar while working out the key.
+  * **Games:** Realm's Hold (a small real-time strategy game) in place of 2048; Deep Drill Save game / Load game.
+  * A thin grey outline round every window, so windows stand out from the desktop and each other.
+  * Not brought over, as they're specific to the plain ESP32 or its desktop: the About window, the stocks line, the
+    news switch, the 8-colour removal, the in-line OLED and the NodeMCU flasher speeds. TidyOS Pro keeps its own panel,
+    OLED pages and hotspot (with phone internet).
+
 ### 3.4.40: update using the phone
 
 * **Settings > Update using phone** (V3 / V4): gets the update over the internet of the phone or laptop showing the

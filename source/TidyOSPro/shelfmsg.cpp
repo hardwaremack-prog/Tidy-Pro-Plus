@@ -751,12 +751,21 @@ static void comsPoll()
 
 static WiFiUDP s_udp;
 static bool s_udpUp = false;
+static volatile bool s_stopReq = false;   // Optimize: end the task and give its memory back
+static volatile bool s_taskEnded = false;
 
 static void msgTask(void *)
 {
   uint32_t lastBeat = 0, lastCheck = 0, lastSave = 0;
   size_t checkIdx = 0;
   for (;;) {
+    if (s_stopReq) {
+      if (s_udpUp) { s_udp.stop(); s_udpUp = false; }
+      if (s_serverUp) { s_server.end(); s_serverUp = false; }
+      if (s_peersDirty) savePeers();
+      s_taskEnded = true;
+      vTaskDelete(nullptr);          // (nothing with a destructor is alive at this point)
+    }
     bool wifi = WiFi.status() == WL_CONNECTED;
     if (s_nowUp) comsPoll();
 
@@ -841,10 +850,13 @@ bool msgStarted() { return s_msgStarted; }
 
 bool msgWanted() { return gSet.shelfOn || gSet.meshOn; }
 
+static bool s_paused = false;     // Optimize paused it: don't start again by itself
+
 void msgBegin()
 {
-  if (s_msgStarted) return;
+  if (s_msgStarted || s_paused) return;
   s_msgStarted = true;
+  s_stopReq = false; s_taskEnded = false;
   s_mp.begin("tidymsg", false);
   s_myId   = s_mp.getString("id", "").c_str();
   if (!validId(s_myId)) { s_myId = uuid4(); s_mp.putString("id", s_myId.c_str()); }
@@ -857,12 +869,40 @@ void msgBegin()
   esp_read_mac(mac, ESP_MAC_WIFI_STA);
   s_myNode = ((uint32_t)mac[2] << 24) | ((uint32_t)mac[3] << 16) | ((uint32_t)mac[4] << 8) | mac[5];
   s_bootMs = millis();
+  { LOCK; s_peers.clear(); }
   loadPeers();
   if (gSet.meshOn) loadComs();            // mesh history only matters (and only costs RAM) with the mesh on
   s_comsUnread = 0;
   s_nowUp = gSet.meshOn && nowStart();
   lora900Apply();
   xTaskCreatePinnedToCore(msgTask, "shelfmsg", 12288, nullptr, 1, nullptr, 0);
+}
+
+// Optimize: stop Shelf messaging and the Coms mesh until they're wanted again (or the next restart).
+// Ends the background task (its 8 KB stack), the network sockets and ESP-NOW. Returns true if it was running.
+bool msgPause()
+{
+  if (!s_msgStarted) return false;
+  if (s_nowUp) { s_nowUp = false; delay(50); esp_now_deinit(); }
+  s_stopReq = true;
+  for (int i = 0; i < 50 && !s_taskEnded; ++i) delay(20);
+  if (!s_taskEnded) { s_stopReq = false; return false; }      // busy sending: leave it running
+  free(s_seen); s_seen = nullptr;
+  free(s_ring); s_ring = nullptr;
+  s_mp.end();
+  s_msgStarted = false;
+  s_paused = true;
+  Serial.println("[TidyOS] Optimize: Shelf messages and Coms paused");
+  return true;
+}
+
+bool msgPaused() { return s_paused; }
+
+void msgResume()
+{
+  if (!s_paused) return;
+  s_paused = false;
+  if (msgWanted() && WiFi.status() == WL_CONNECTED) msgBegin();
 }
 
 uint32_t msgVersion() { return s_version; }
@@ -1019,6 +1059,7 @@ bool comsUp() { return s_nowUp; }
 
 void comsSetOn(bool on)
 {
+  if (on) s_paused = false;            // switched on by hand: Optimize's pause is over
   if (on && !s_msgStarted && netReachable()) msgBegin();
   if (on && s_msgStarted) loadComs();
   if (on && !s_nowUp && s_msgStarted) s_nowUp = nowStart();

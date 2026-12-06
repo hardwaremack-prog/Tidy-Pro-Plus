@@ -29,6 +29,7 @@ void inputWebMouse(int x, int y, int wheel, uint8_t buttons);
 void deskWeatherFromPage(const char * t);
 void storeFromPage(const char * t);
 void deskNewsFromPage(const char * t);
+void deskStocksFromPage(const char * t);
 void deskTempsFromPage(const char * t);
 void deskCityTempsFromPage(const char * t);
 void deskFieldFromPage(const char * t);
@@ -111,8 +112,8 @@ function connect(){
  kicked=false;if(!lostAt)show('Connecting to TidyOS Pro...');
  ws=new WebSocket('ws://'+location.host+'/ws');ws.binaryType='arraybuffer';
  var w0=ws;setTimeout(function(){if(w0.readyState==0)w0.close();},2000);   // a board that's restarting can leave this hanging: give up and try again (every second or so)
- ws.onopen=function(){lostAt=0;openAt=Date.now();show('');st.textContent='Connected';c.focus();var t=Math.floor(Date.now()/1000);send([6,t&255,t>>8&255,t>>16&255,t>>>24]);wxAt=0;fcAt=0;ctAt=0;nwAt=0;setTimeout(function(){weather();fieldWx();cityTemps();news();},300);};   // all at once, as soon as the screen is up
- ws.onmessage=function(e){var d=new Uint8Array(e.data);rx+=d.length;
+ ws.onopen=function(){lostAt=0;openAt=Date.now();lastRx=Date.now();show('');st.textContent='Connected';c.focus();var t=Math.floor(Date.now()/1000);send([6,t&255,t>>8&255,t>>16&255,t>>>24]);wxAt=0;fcAt=0;ctAt=0;nwAt=0;setTimeout(function(){weather();fieldWx();cityTemps();news();},300);};   // all at once, as soon as the screen is up
+ ws.onmessage=function(e){var d=new Uint8Array(e.data);rx+=d.length;lastRx=Date.now();
   if(d[0]==1){bpp=d[1];for(var i=0;i<d[2];i++)pal[i]=0xff000000|d[5+i*3]<<16|d[4+i*3]<<8|d[3+i*3];}
   else if(d[0]==2){var y=d[1]|d[2]<<8,n=d[3],o=4,rb=bpp==1?80:bpp==2?160:240;
    for(var r=0;r<n;r++,y++,o+=rb){var p=y*640;
@@ -126,21 +127,44 @@ function connect(){
     else if(bpp==2){var p=y*640+a*4;for(;o<oe;o++){var b=d[o];px[p++]=pal[b>>6];px[p++]=pal[b>>4&3];px[p++]=pal[b>>2&3];px[p++]=pal[b&3];}}
     else{var p=y*640+a/3*8;for(;o<oe;o+=3){var v=d[o]|d[o+1]<<8|d[o+2]<<16;for(var i=0;i<8;i++)px[p++]=pal[v>>(21-3*i)&7];}}}
    dirty=true;}
-  else if(d[0]==8){var t=new TextDecoder().decode(d.subarray(1)).split('\n');ver=t[0];upBase=parseInt(t[1])||0;upAt=Date.now();}
+  else if(d[0]==8){var t=new TextDecoder().decode(d.subarray(1)).split('\n');ver=t[0];upBase=parseInt(t[1])||0;upAt=Date.now();if(t[2]){try{localStorage.tidyHost=t[2];}catch(e){}}goStop();}
   else if(d[0]==9)media(new TextDecoder().decode(d.subarray(1)));
   else if(d[0]==3){kicked=true;show('TidyOS was opened in another browser.',true);}
-  else if(d[0]==7){var t=new TextDecoder().decode(d.subarray(1)).split('\n');home={ssid:t[0],ip:t[1],host:t[2]||''};
+  else if(d[0]==7){var t=new TextDecoder().decode(d.subarray(1)).split('\n');
+   if(!t[1]){var o=null;try{o=JSON.parse(localStorage.tidyHome||'null');}catch(e){}   // still joining: only where it's going (keep a known address)
+    home={ssid:t[0],ip:o&&o.ssid==t[0]?o.ip:'',host:t[2]||''};try{localStorage.tidyHome=JSON.stringify(home);}catch(e){}if(!home.ip)home=null;return;}
+   home={ssid:t[0],ip:t[1],host:t[2]||''};try{localStorage.tidyHome=JSON.stringify(home);}catch(e){}
    var hb=document.getElementById('home');
    if(location.hostname!=home.ip&&location.hostname.slice(-6)!='.local'){var hn=(home.host||'')+'.local';hb.innerHTML='TidyOS is on <b></b> now. Switch this device to that Wi-Fi, then open <a href="http://'+home.ip+'/">http://'+home.ip+'</a>'+(home.host?' or <a href="http://'+hn+'/">http://'+hn+'</a>':'');hb.querySelector('b').textContent=home.ssid;hb.style.display='block';}
    else hb.style.display='none';}};
- ws.onclose=function(){st.textContent='Disconnected';if(!kicked){
+ ws.onclose=lost;
+}
+function lost(){if(!ws)return;var w=ws;ws=null;w.onclose=w.onmessage=null;try{w.close();}catch(e){}
+ st.textContent='Disconnected';if(!kicked){
   if(!lostAt)lostAt=Date.now();var secs=Math.round((Date.now()-lostAt)/1000);
   var t='TidyOS Pro is restarting (boot menu, then TidyOS Pro, or an update) - reconnecting every second... '+secs+' s';
   if(secs>90)t='Still no answer after '+secs+' s - trying every second. Check the board is on and on this Wi-Fi.';
-  if(location.hostname=='10.1.1.250')t='Lost the TidyOS hotspot - trying again...\nIf TidyOS just joined your Wi-Fi, switch this device to '+(home?home.ssid:'that Wi-Fi')+' and open http://'+(home?home.ip:'the address on its screen');
-  else if(home&&home.host)t+='\nIf you turned on the TidyOS hotspot: join Wi-Fi '+('TidyOS-'+home.host.slice(7).toUpperCase())+' (password tidyos123) and open http://10.1.1.250';
-  show(t);var q=openAt&&Date.now()-openAt<4000;openAt=0;flap=q?flap+1:0;setTimeout(connect,flap>2?6000:1000);}};   // dropped again right after connecting (another page open on it?): slow down
-}
+  if(location.hostname=='10.1.1.250')t='Lost the TidyOS hotspot - trying again...';
+  show(t);if(secs>=20)goStart();var q=openAt&&Date.now()-openAt<4000;openAt=0;flap=q?flap+1:0;setTimeout(connect,flap>2?6000:1000);}}   // dropped again right after connecting (another page open on it?): slow down
+// TidyOS says something at least once a second. Silence means the network went away under us (joining the
+// home Wi-Fi moves the hotspot to the router's channel and drops this device) without the browser noticing:
+// don't sit on a frozen picture, say so and show where TidyOS went.
+var lastRx=0;setInterval(function(){if(ws&&ws.readyState==1&&Date.now()-lastRx>10000)lost();},1000);
+// Lost TidyOS (it joined your Wi-Fi, or switched to its hotspot): the yellow bar with links to where it went,
+// and this page goes there by itself as soon as this device can reach it.
+var goT=null;
+function goPlaces(){var h=home,host='';try{if(!h&&localStorage.tidyHome)h=JSON.parse(localStorage.tidyHome);host=localStorage.tidyHost||'';}catch(e){}
+ if(h&&h.host)host=h.host;var L=[],here=location.hostname;
+ if(h&&h.ip&&h.ip!=here)L.push({u:'http://'+h.ip+'/',t:'http://'+h.ip});
+ if(host&&here!=host+'.local')L.push({u:'http://'+host+'.local/',t:'http://'+host+'.local'});
+ if(here!='10.1.1.250')L.push({u:'http://10.1.1.250/',t:'http://10.1.1.250 (its hotspot)'});
+ return {h:h,L:L};}
+function goStart(){var g=goPlaces(),hb=document.getElementById('home');if(!g.L.length)return;
+ hb.innerHTML=(g.h&&g.h.ssid?'TidyOS may be on <b></b> now. ':'Can\'t reach TidyOS here. ')+'Switch this device to that Wi-Fi and tap: '+g.L.map(function(x){return '<a href="'+x.u+'">'+x.t+'</a>';}).join(' or ')+'<br><small>(this page also goes there by itself as soon as it can)</small>';
+ if(g.h&&g.h.ssid)hb.querySelector('b').textContent=g.h.ssid;hb.style.display='block';
+ if(goT)return;goT=setInterval(function(){g.L.forEach(function(x){var ac=window.AbortController?new AbortController():null;setTimeout(function(){if(ac)ac.abort();},2500);
+  fetch(x.u+'ping',{cache:'no-store',signal:ac?ac.signal:undefined}).then(function(){if(goT)location.href=x.u;}).catch(function(){});});},3000);}
+function goStop(){if(goT){clearInterval(goT);goT=null;}var hb=document.getElementById('home');if(hb&&!(home&&location.hostname!=home.ip&&location.hostname.slice(-6)!='.local'))hb.style.display='none';}
 btn.onclick=function(){connect();};
 function frame(){if(dirty){og.putImageData(img,0,0);g.imageSmoothingEnabled=false;g.drawImage(o,0,0,640*ZK,480*ZK);dirty=false;}
  if(mDirty){mDirty=false;send([2,mx&255,mx>>8,my&255,my>>8,mb,0]);}requestAnimationFrame(frame);}
@@ -159,7 +183,7 @@ function alarmBanner(on){var e=document.getElementById('alm');if(!e){e=document.
 function unlockSound(){if(!bA){try{bA=new Audio(beepWav());bA.volume=0;bA.play().then(function(){bA.pause();bA.volume=1;}).catch(function(){bA.volume=1;});}catch(e){}}}
 function mUrl(p){return location.protocol+'//'+location.hostname+':'+MP+p;}
 function blog(t){try{send([21].concat(Array.from(new TextEncoder().encode(String(t).slice(0,200)))));}catch(e){}}
-function auReport(){if(!au)return;var t=au.currentTime|0,u=isFinite(au.duration)?au.duration|0:0;send([8,au.ended?2:au.paused?0:1,t&255,t>>8&255,u&255,u>>8&255]);
+function auReport(){if(!au)return;var t=au.currentTime|0,u=isFinite(au.duration)?au.duration|0:0,end=au.ended||(u>0&&au.currentTime>=au.duration-0.3&&au.paused);send([8,end?2:au.paused?0:1,t&255,t>>8&255,u&255,u>>8&255]);
  if('mediaSession' in navigator)try{navigator.mediaSession.playbackState=au.paused?'paused':'playing';}catch(e){}}
 // the phone's lock screen / notification player and a computer's media keys: the song's name, and
 // play, pause, stop and next work there too (next goes to TidyOS, which picks the song)
@@ -206,7 +230,7 @@ function midiReport(){var m=midiCur;if(!m)return;var t=m.ended?m.dur:Math.max(0,
 function midiStop(){if(!midiCur)return;var m=midiCur;midiCur=null;clearInterval(m.timer);clearInterval(m.rep);try{m.ctx.close();}catch(e){}}
 function midiPlay(url,vol){midiStop();if(au){au.pause();}
  fetch(url).then(function(r){return r.arrayBuffer();}).then(function(b){var ev=midiParse(new Uint8Array(b)),C=window.AudioContext||window.webkitAudioContext,ctx=new C();
-  var m={ctx:ctx,ev:ev,i:0,on:{},count:0,prog:[],paused:false,ended:false,out:ctx.createGain()};m.out.gain.value=vol;m.out.connect(ctx.destination);
+  var m={ctx:ctx,ev:ev,i:0,on:{},count:0,prog:[],paused:false,ended:false,out:ctx.createGain()};m.out.gain.value=gVol;m.out.connect(ctx.destination);
   m.dur=ev.length?ev[ev.length-1].t:0;m.t0=ctx.currentTime+0.15;midiCur=m;if(ctx.state=='suspended'){ctx.resume();auBlocked=true;}
   m.timer=setInterval(midiPump,150);m.rep=setInterval(midiReport,1000);midiPump();}).catch(function(){send([8,2,0,0,0,0]);});}
 
@@ -507,10 +531,12 @@ function dropNext(){var f0=dropQ.shift();if(!f0){return;}
    send([16].concat(Array.from(new TextEncoder().encode(nm))));note('Added '+nm+' to Incoming.',dropQ.length?0:5000);dropNext();})
   .catch(function(e){if(++tries<6&&typeof e!='number'){setTimeout(put,800);return;}   // the board's file server may still be starting
    note('Couldn\'t send '+nm+(typeof e=='number'?' (TidyOS said '+e+')':' (no answer from TidyOS)')+'.',8000);dropNext();});})();});}
+var gVol=0.8;   // one volume for every song (it used to stick to the song playing, so the next song came in loud)
 function media(t){var k=t.charAt(0),v=t.substr(2),iv=document.getElementById('iv');
+ if(k=='v'){gVol=Math.max(0,Math.min(1,+v));if(midiCur)midiCur.out.gain.value=gVol;if(au)au.volume=gVol;return;}
  if(k=='F'){relay(v);return;}
- if(midiCur&&(k=='p'||k=='r'||k=='s'||k=='v')){if(k=='p'){midiCur.paused=true;midiCur.ctx.suspend();midiReport();}else if(k=='r'){midiCur.paused=false;midiCur.ctx.resume();}else if(k=='s'){midiStop();send([8,255,0,0,0,0]);}else midiCur.out.gain.value=Math.max(0,Math.min(1,+v));return;}
- if(k=='m'){midiPlay(mUrl(v),au?au.volume:0.8);return;}
+ if(midiCur&&(k=='p'||k=='r'||k=='s')){if(k=='p'){midiCur.paused=true;midiCur.ctx.suspend();midiReport();}else if(k=='r'){midiCur.paused=false;midiCur.ctx.resume();}else if(k=='s'){midiStop();send([8,255,0,0,0,0]);}return;}
+ if(k=='m'){midiPlay(mUrl(v),gVol);return;}
  if(k=='o'){var t=v.split('\t');openBanner(mUrl(t[0]),t[1]||'');return;}
  if(k=='g'){store(v);return;}
  if(k=='w'){wxAt=0;weather();nwAt=0;news();return;}
@@ -518,11 +544,11 @@ function media(t){var k=t.charAt(0),v=t.substr(2),iv=document.getElementById('iv
   else if(v=='nourl'){dropQ=[];note('Set the Git-Store relay address first.',6000);}
   else{dropQ=[];note('TidyOS has nowhere to keep files right now (no SD card and no board storage).',6000);}return;}
  if(k=='a'){midiStop();if(!au){au=new Audio();au.onended=auReport;setInterval(auReport,1000);
-   au.onerror=function(){blog('audio: error '+(au.error?au.error.code+' '+(au.error.message||''):'?')+', try '+au.tries);if(au.tries++<4&&au.getAttribute('src'))setTimeout(function(){au.load();au.play().catch(function(){auBlocked=true;});},1500);};}
-  au.tries=0;au.src=mUrl(v);auMeta(v);blog('audio: play '+v);au.play().catch(function(e){blog('audio: play() refused: '+(e&&e.name)+' '+(e&&e.message));if(e&&e.name=='NotAllowedError')auBlocked=true;});}
+   au.onerror=function(){if(!au.getAttribute('src'))return;blog('audio: error '+(au.error?au.error.code+' '+(au.error.message||''):'?')+', try '+au.tries);if(au.tries++<4){var at=au.currentTime;setTimeout(function(){au.load();if(at>1)au.currentTime=at;au.play().catch(function(){auBlocked=true;});},1500);}else send([8,2,0,0,0,0]);};}   // gave up on it: on to the next song
+  au.tries=0;au.volume=gVol;au.src=mUrl(v);auMeta(v);blog('audio: play '+v);au.play().catch(function(e){blog('audio: play() refused: '+(e&&e.name)+' '+(e&&e.message));if(e&&e.name=='NotAllowedError')auBlocked=true;});}
  else if(k=='p'&&au)au.pause();else if(k=='r'&&au)au.play().catch(function(){auBlocked=true;});
  else if(k=='s'&&au){au.pause();au.removeAttribute('src');au.load();send([8,255,0,0,0,0]);}
- else if(k=='v'&&au)au.volume=Math.max(0,Math.min(1,+v));else if(k=='k'&&au)au.currentTime=+v;
+ else if(k=='k'&&au)au.currentTime=+v;
  else if(k=='i'){iv.firstChild.src=mUrl(v);iv.style.display='flex';}else if(k=='x')iv.style.display='none';
  else if(k=='b'){clearInterval(bT);bT=null;alarmBanner(false);if(v=='1'){var n=0;alarmBanner(true);beep();bT=setInterval(function(){beep();if(++n>=120){clearInterval(bT);bT=null;}},1000);}else if(v=='2')beep();}}
 addEventListener('pointerdown',function(){unlockSound();if(auBlocked&&au){auBlocked=false;au.play();}if(ac&&ac.state=='suspended')ac.resume();if(midiCur&&midiCur.ctx.state=='suspended'&&!midiCur.paused)midiCur.ctx.resume();},true);
@@ -682,7 +708,7 @@ static bool flushOut(WiFiClient & c)
     if (r > 0) { s_obPos += r; s_outStuck = 0; continue; }
     if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOMEM)) {
       if (!s_outStuck) s_outStuck = millis();
-      else if (millis() - s_outStuck > 15000) return false;
+      else if (millis() - s_outStuck > 8000) return false;
       break;
     }
     return false;
@@ -698,6 +724,15 @@ static void sendPalette(WiFiClient & c)
   m[0] = 1; m[1] = gColors == 8 ? 3 : gColors == 2 ? 1 : 2; m[2] = n;
   for (int i = 0; i < n; ++i) { RGB888 p = themePal(i); m[3 + i * 3] = p.R; m[4 + i * 3] = p.G; m[5 + i * 3] = p.B; }
   wsSend(c, m, 3 + n * 3);
+}
+
+// Rows are sent when they change. On the V3 (no PSRAM) a row is known only by a fingerprint, so now and then a
+// change goes unnoticed - Doodle's drag outlines, drawn and erased hundreds of times a second, left stray bits of
+// line in the browser. Forgetting these rows makes them go out again whole.
+void screenResend(int y0, int y1)
+{
+  y0 = std::max(0, y0); y1 = std::min(SCREEN_H - 1, y1);
+  for (int y = y0; y <= y1; ++y) s_rowOk[y] = false;
 }
 
 static inline uint32_t rowHash(const uint8_t * row, int bytes)
@@ -852,6 +887,7 @@ static void dropViewer()
   s_obLen = s_obPos = 0; s_outStuck = 0;
   if (s_view) { s_view = false; inputWebReleaseAll(); }
   s_ws.stop();
+  Serial.printf("[TidyOS] browser connection closed, free RAM %uK\n", (unsigned)(ESP.getFreeHeap() / 1024));
 }
 
 // parses a complete request header (already read) and answers it
@@ -898,8 +934,8 @@ static void handleHttp(WiFiClient c, const std::string & req)
     s_obLen = s_obPos = 0; s_outStuck = 0;
     sendPalette(s_ws);
     {   // version + uptime for the page's top bar (the page keeps counting from here)
-      char m[48];
-      int n = snprintf(m, sizeof(m), "\x08" TIDYOS_VERSION "\n%lu", (unsigned long)(millis() / 1000));
+      char m[96];
+      int n = snprintf(m, sizeof(m), "\x08" TIDYOS_VERSION "\n%lu\n%s", (unsigned long)(millis() / 1000), boardHost().c_str());
       if (n > 0 && n < (int)sizeof(m)) wsSend(s_ws, (const uint8_t *)m, n);
     }
     s_sentHome[0] = 0;
@@ -937,6 +973,8 @@ static void handleHttp(WiFiClient c, const std::string & req)
     snprintf(r, sizeof(r), "HTTP/1.0 302 Found\r\nLocation: http://%s:%d/\r\nCache-Control: no-cache\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
              c.localIP().toString().c_str(), fileServerPort());
     c.print(r);
+  } else if (p == "/ping") {                // "is TidyOS here?" from a page that lost it (another network, the hotspot)
+    c.print("HTTP/1.0 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
   } else if (p != "/" && p != "/index.html") {
     // phones' "is there internet?" checks and anything else: a tiny redirect to the desktop
     // (makes the phone offer to open it, without sending the whole page to every check)
@@ -1095,9 +1133,13 @@ static void apStart()
   static std::string apName = boardId();
   // channel 1, the same as The Shelf's own Wi-Fi: the Coms mesh (ESP-NOW) only reaches boards on the same channel
   // (on home Wi-Fi the hotspot follows the router's channel anyway)
+  // The hotspot's own address is http://10.1.1.250, the same as The Shelf's. Devices get 10.1.1.x from a block of
+  // 11 picked at random each time the hotspot starts (always starting at .100 gave a PC the address a phone was
+  // still holding from before: Windows then refuses it - "transmit failed. General failure" - and keeps asking).
+  static uint8_t leaseStart = 0;
+  leaseStart = 20 + (esp_random() % 21) * 10;            // .20 to .220 (the block runs to +10, clear of .250)
   WiFi.softAP(apName.c_str(), SCREEN_AP_PASS, WiFi.status() == WL_CONNECTED ? WiFi.channel() : 1, 0, 4);
-  // a fixed address, the same as The Shelf's own Wi-Fi: http://10.1.1.250 (phones get 10.1.1.100 and up)
-  WiFi.softAPConfig(IPAddress(10, 1, 1, 250), IPAddress(10, 1, 1, 250), IPAddress(255, 255, 255, 0), IPAddress(10, 1, 1, 100));
+  WiFi.softAPConfig(IPAddress(10, 1, 1, 250), IPAddress(10, 1, 1, 250), IPAddress(255, 255, 255, 0), IPAddress(10, 1, 1, leaseStart));
   // 15 dBm: reaches a laptop across the room or the next one (11 dBm was too weak for some Windows PCs),
   // still well short of the peaks that can dip the 3.3 V supply
   WiFi.setTxPower(WIFI_POWER_15dBm);
@@ -1161,6 +1203,12 @@ static void apManage()
   }
   // on home Wi-Fi for 2 minutes and nobody uses the hotspot: close it
   if (s_ap && !gSet.hotspot && sta && s_connSince && now - s_connSince > 300000 && WiFi.softAPgetStationNum() == 0) apStop();
+  // the browser was on the hotspot and its device has left (TidyOS joined the home Wi-Fi and the hotspot
+  // moved to the router's channel): let go of that connection now, not after 15 s of queued frames
+  if (s_view && s_ap && WiFi.softAPgetStationNum() == 0) {
+    IPAddress ip = s_ws.remoteIP();
+    if (ip[0] == 10 && ip[1] == 1 && ip[2] == 1) { dropViewer(); Serial.println("[TidyOS] browser was on the hotspot - let go"); }
+  }
 }
 
 // Several connections at once, none allowed to stall the others: browsers and Windows open
@@ -1221,6 +1269,37 @@ static void screenTask(void *)
     if (now - lastAp > 1000) {
       lastAp = now;
       apManage();
+      // Low-memory guard. A browser that stops answering leaves screen updates waiting in the network stack
+      // (the Wi-Fi keeps trying to deliver them), and memory can sit at 5K with nothing usable (2.9.1 log).
+      // Let go of a stuck browser at once; if memory still hasn't come back after 45 s with nobody connected,
+      // restart the hotspot, which throws away everything waiting to go out on it.
+      {
+        static uint32_t lowSince = 0;
+        size_t fr = ESP.getFreeHeap();
+        if (fr >= 12 * 1024) lowSince = 0;
+        else {
+          if (!lowSince) { lowSince = now; Serial.printf("[TidyOS] low memory: %uK free, hotspot devices %d, browser %s\n", (unsigned)(fr / 1024), s_ap ? WiFi.softAPgetStationNum() : 0, s_view ? (outPending() ? "stuck" : "on") : "off"); }
+          if (s_view && outPending() && now - lowSince > 2000) { dropViewer(); Serial.println("[TidyOS] low memory: let go of the stuck browser"); }
+          // A device on the hotspot that stops taking data (Wi-Fi power saving, weak signal) has its traffic held
+          // by the Wi-Fi driver - up to ~25K - until it leaves (2.9.4 log: 28K to 3K in 14 s with no browser).
+          // Disconnect the hotspot's devices: they rejoin in a few seconds and the held memory comes straight back.
+          static uint32_t lastKick = 0;
+          if (s_ap && !s_view && WiFi.softAPgetStationNum() > 0 && now - lowSince > 3000 && (!lastKick || now - lastKick > 20000)) {
+            lastKick = now;
+            esp_wifi_deauth_sta(0);                              // 0 = every device on the hotspot
+            Serial.printf("[TidyOS] low memory (%uK): disconnected the hotspot's devices to free their waiting traffic - they'll rejoin\n", (unsigned)(fr / 1024));
+          }
+          if (!s_view && s_ap && now - lowSince > 45000) {
+            Serial.println("[TidyOS] low memory for 45 s: restarting the hotspot to free its waiting traffic");
+            for (auto & p : s_pend) if (p.used) { p.c.stop(); p.used = false; std::string().swap(p.buf); }
+            WiFi.softAPdisconnect(true);
+            s_ap = false;
+            vTaskDelay(pdMS_TO_TICKS(500));
+            apStart();
+            lowSince = 0;
+          }
+        }
+      }
       if (WiFi.status() == WL_CONNECTED) netMdnsBegin();
       if (!s_listening && (s_ap || WiFi.status() == WL_CONNECTED)) { s_srv.begin(); s_srv.setNoDelay(true); s_listening = true; }
     }
@@ -1229,6 +1308,16 @@ static void screenTask(void *)
     if (s_listening) pollHttp();
     if (s_view) {
       if (!s_ws.connected() || !pollInput(s_ws)) { dropViewer(); Serial.println("[TidyOS] browser left"); }
+      else if (now - lastAp == 0 && WiFi.status() != WL_CONNECTED && s_ap && gSet.ssid.length() && !gSet.hotspot) {
+        // on the hotspot, joining the home Wi-Fi: tell the page where TidyOS is going before the hotspot
+        // drops it (joining moves the hotspot to the router's channel), so it can point the way
+        static char m[80];
+        static char hn[24] = "";
+        if (!hn[0]) strlcpy(hn, boardHost().c_str(), sizeof(hn));
+        int n = snprintf(m, sizeof(m), "\x07%.32s\n\n%s", gSet.ssid.c_str(), hn);
+        if (n > 0 && n < (int)sizeof(m) && strcmp(m + 1, s_sentHome) != 0 && wsQueue((const uint8_t *)m, n))
+          strncpy(s_sentHome, m + 1, sizeof(s_sentHome) - 1);
+      }
       else if (now - lastAp == 0 && WiFi.status() == WL_CONNECTED) {
         // tell the page where TidyOS lives on the home Wi-Fi (it shows this if it's on the hotspot)
         // (fixed buffers: nothing is allocated here, it runs every second)
@@ -1241,6 +1330,10 @@ static void screenTask(void *)
         int n = snprintf(m, sizeof(m), "\x07%.32s\n%u.%u.%u.%u\n%s", ssid, ip[0], ip[1], ip[2], ip[3], hn);
         if (n > 0 && n < (int)sizeof(m) && strcmp(m + 1, s_sentHome) != 0 && wsQueue((const uint8_t *)m, n))
           strncpy(s_sentHome, m + 1, sizeof(s_sentHome) - 1);
+      }
+      if (s_view && now - lastAp == 0 && outPending() == 0) {   // "still here", once a second (the page watches for it)
+        static const uint8_t hb = 10;
+        wsQueue(&hb, 1);
       }
       while (s_view && s_mqR != s_mqW && outPending() == 0) {
         static uint8_t mm[224];
@@ -1329,9 +1422,18 @@ void screenHotspot(bool on)
 {
   gSet.hotspot = on;
   if (on) {
-    apStart();
+    // leave the home Wi-Fi first, then start the hotspot fresh. A hotspot still open from before
+    // sits on the router's channel and half-remembers old joins, and phones and PCs then fail the
+    // handshake ("wrong password"); a clean restart puts it back on channel 6.
     WiFi.setAutoReconnect(false);
-    WiFi.disconnect(false);              // (false: keep the hotspot up)
+    WiFi.disconnect(false);
+    if (s_ap) {
+      WiFi.softAPdisconnect(true);
+      s_ap = false;
+      delay(300);
+      Serial.println("[TidyOS] hotspot: restarting it fresh");
+    }
+    apStart();
   } else {
     WiFi.setAutoReconnect(true);
     if (gSet.ssid.length()) WiFi.begin(gSet.ssid.c_str(), gSet.pass.c_str());

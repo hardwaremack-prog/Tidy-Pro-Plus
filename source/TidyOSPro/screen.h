@@ -31,6 +31,7 @@ std::string screenUrl();         // where to open the desktop, e.g. http://192.1
 void        screenMedia(const std::string & cmd);
 void        screenMediaState(int & state, int & pos, int & dur);   // state 0 paused 1 playing 2 ended -1 none
 int         screenMediaEpoch();           // changes with every new browser page (its music is gone with the old one)
+void        screenResend(int y0, int y1);   // send these screen rows to the browser again, exactly
 #else
 inline void        screenBegin()  {}
 inline bool        screenViewer() { return false; }
@@ -44,4 +45,5 @@ inline std::string screenUrl()    { return ""; }
 inline void        screenMedia(const std::string &) {}
 inline void        screenMediaState(int & s, int & p, int & d) { s = -1; p = d = 0; }
 inline int         screenMediaEpoch() { return 0; }
+inline void        screenResend(int, int) {}
 #endif

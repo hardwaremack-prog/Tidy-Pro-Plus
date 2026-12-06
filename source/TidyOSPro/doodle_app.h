@@ -6,6 +6,8 @@
 // picture never needs a copy in RAM. Undo keeps the changed rows in a file too.
 // (included from apps.cpp)
 
+#include "png_read.h"
+
 static const int DW = 480, DH = 320;            // picture size in pixels
 static const int DROW = DW / 8;                 // 60 bytes per row (already a multiple of 4, as BMP needs)
 static const int BMP_HDR = 62;
@@ -59,6 +61,16 @@ static inline void fbSet(int x, int y, int idx)
     int sh = 6 - 2 * (x & 3);
     r[x >> 2] = (r[x >> 2] & ~(3 << sh)) | (idx << sh);
   }
+}
+
+// Wait until the screen really has everything drawn. FabGL's waitCompletion() returns once its queue is
+// empty - while the last shape taken off it may still be drawing - so a picture saved right after came out
+// with half-drawn ovals and lines. Give that last one a moment, then check the queue again.
+static void drawnForReal(Canvas * cv)
+{
+  cv->waitCompletion();
+  vTaskDelay(pdMS_TO_TICKS(25));
+  cv->waitCompletion();
 }
 
 class DoodleCanvas : public uiControl {
@@ -119,6 +131,9 @@ public:
         Rect cr = clientRect(uiOrigin::Window);
         beginPaint(e, cr);
         paint(cr, Rect(e->params.rect.X1, e->params.rect.Y1, e->params.rect.X2, e->params.rect.Y2).intersection(cr));
+        // redrawn in the middle of a drag: the saved picture has no outline, so put it back here (clipped to
+        // what was redrawn) - or erasing it later would draw it in instead, leaving dashes
+        if (m_drag && m_preview) drawPreview(canvas(), Point(cr.X1 + m_start.X, cr.Y1 + m_start.Y), Point(cr.X1 + m_prevEnd.X, cr.Y1 + m_prevEnd.Y));
         break;
       }
       case UIEVT_MOUSEBUTTONDOWN:
@@ -153,20 +168,25 @@ private:
     cv->fillRectangle(clip);
     FILE * f = fopen(doodleWork().c_str(), "rb");
     if (!f) return;
-    uint8_t * strip = (uint8_t *)malloc(16 * DROW);   // 960 bytes, only while drawing
-    if (!strip) { fclose(f); return; }
-    int y0 = clip.Y1 - cr.Y1, y1 = clip.Y2 - cr.Y1;
-    for (int y = y0; y <= y1; y += 16) {
+    // two strip buffers taking turns: the screen may still be drawing the last strip when waitCompletion()
+    // returns, so loading the next one into the same buffer garbled it (stray dashes on reopening)
+    uint8_t * strips = (uint8_t *)malloc(2 * 16 * DROW);   // 1.9K, only while drawing
+    if (!strips) { fclose(f); return; }
+    Bitmap bms[2];                              // (and the drawing keeps a pointer to its Bitmap, so two of those)
+    int y0 = clip.Y1 - cr.Y1, y1 = clip.Y2 - cr.Y1, k = 0;
+    for (int y = y0; y <= y1; y += 16, k ^= 1) {
+      uint8_t * strip = strips + k * 16 * DROW;
       int n = imin(16, y1 - y + 1);
       for (int i = 0; i < n; ++i) {
         fseek(f, dRowOff(y + i), SEEK_SET);
         if (fread(strip + i * DROW, 1, DROW, f) != DROW) memset(strip + i * DROW, 0, DROW);
       }
-      Bitmap bm(DW, n, strip, PixelFormat::Mask, T.text);
-      cv->drawBitmap(cr.X1, cr.Y1 + y, &bm);
-      cv->waitCompletion();                     // the strip buffer is reused next time round
+      bms[k] = Bitmap(DW, n, strip, PixelFormat::Mask, T.text);
+      cv->drawBitmap(cr.X1, cr.Y1 + y, &bms[k]);
+      cv->waitCompletion();                     // queue empty: the strip before this one is finished
     }
-    free(strip);
+    drawnForReal(cv);                           // the last strip too, before its buffer goes
+    free(strips);
     fclose(f);
   }
 
@@ -199,7 +219,7 @@ private:
     m_bx1 = imax(m_bx1, x + r); m_by1 = imax(m_by1, y + r);
   }
   Point pic(int wx, int wy) { Rect cr = clientRect(uiOrigin::Window); return Point(wx - cr.X1, wy - cr.Y1); }
-  int width() { return tool == PENCIL ? 1 : tool == ERASER ? size * 3 + 4 : size; }
+  int width() { return tool == ERASER ? size * 3 + 4 : size; }
 
   void stroke(Canvas * cv, Point a, Point b) {
     int w = width();
@@ -213,21 +233,45 @@ private:
       return;
     }
     if (tool == ERASER) { cv->setPenColor(T.win); cv->setBrushColor(T.win); }
-    if (w <= 1) cv->drawLine(a.X, a.Y, b.X, b.Y);
-    else {
-      cv->setPenWidth(w);
-      cv->setLineEnds(LineEnds::Circle);
-      cv->drawLine(a.X, a.Y, b.X, b.Y);
-      cv->setPenWidth(1);
-    }
+    thickLine(cv, a, b, w);
     grow(a.X, a.Y, w / 2 + 2); grow(b.X, b.Y, w / 2 + 2);
+  }
+
+  // A thick line drawn as a row of filled dots (squares for thin pens, circles from 4 up), close enough to
+  // overlap. The screen driver's own wide lines left gaps, chopped pieces and stray horizontal streaks.
+  // Uses the brush colour (set to the ink, or white for the eraser).
+  void thickLine(Canvas * cv, Point a, Point b, int w) {
+    if (w <= 1) { cv->drawLine(a.X, a.Y, b.X, b.Y); return; }
+    int dx = b.X - a.X, dy = b.Y - a.Y;
+    int len = imax(abs(dx), abs(dy));
+    int step = w >= 4 ? imax(1, w / 4) : 1;
+    int h = w / 2;
+    for (int i = 0; ; i += step) {
+      if (i > len) i = len;
+      int x = len ? a.X + dx * i / len : a.X, y = len ? a.Y + dy * i / len : a.Y;
+      if (w >= 4) cv->fillEllipse(x, y, w, w);
+      else cv->fillRectangle(x - h, y - h, x - h + w - 1, y - h + w - 1);
+      if (i == len) break;
+    }
   }
 
   void drawPreview(Canvas * cv, Point a, Point b) {      // inverted outline: drawn twice = gone
     PaintOptions po; po.NOT = 1;
     cv->setPaintOptions(po);
+    int x0 = imin(a.X, b.X), y0 = imin(a.Y, b.Y), x1 = imax(a.X, b.X), y1 = imax(a.Y, b.Y);
     if (tool == LINE) cv->drawLine(a.X, a.Y, b.X, b.Y);
-    else cv->drawRectangle(imin(a.X, b.X), imin(a.Y, b.Y), imax(a.X, b.X), imax(a.Y, b.Y));
+    else if (tool == OVAL || tool == FILLOVAL) {
+      // ovals show as ovals while dragging: short inverted lines (the screen can't invert a drawn ellipse, so
+      // drawEllipse left every in-between oval behind); the same lines drawn again put the picture back exactly
+      float cx = (x0 + x1) / 2.0f, cy = (y0 + y1) / 2.0f, rx = (x1 - x0) / 2.0f, ry = (y1 - y0) / 2.0f;
+      int px = (int)lroundf(cx + rx), py = (int)lroundf(cy);
+      for (int k = 1; k <= 40; ++k) {
+        float t = k * 2 * PI / 40;
+        int nx = (int)lroundf(cx + rx * cosf(t)), ny = (int)lroundf(cy + ry * sinf(t));
+        if (nx != px || ny != py) { cv->drawLine(px, py, nx, ny); px = nx; py = ny; }
+      }
+    }
+    else cv->drawRectangle(x0, y0, x1, y1);
     cv->resetPaintOptions();
   }
 
@@ -236,8 +280,7 @@ private:
     int w = imax(1, size);
     switch (tool) {
       case LINE:
-        cv->setPenWidth(w); cv->setLineEnds(LineEnds::Circle);
-        cv->drawLine(a.X, a.Y, b.X, b.Y);
+        thickLine(cv, a, b, w);
         break;
       case BOX:
         for (int i = 0; i < w && x0 + i <= x1 - i && y0 + i <= y1 - i; ++i) cv->drawRectangle(x0 + i, y0 + i, x1 - i, y1 - i);
@@ -246,8 +289,19 @@ private:
         cv->fillRectangle(x0, y0, x1, y1);
         break;
       case OVAL:
-        for (int i = 0; i < w && x1 - x0 - 2 * i > 0 && y1 - y0 - 2 * i > 0; ++i)
-          cv->drawEllipse((x0 + x1) / 2, (y0 + y1) / 2, x1 - x0 - 2 * i, y1 - y0 - 2 * i);
+        if (w <= 1) cv->drawEllipse((x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0);
+        else {
+          // thick: the solid pen around the oval (ovals inside ovals left gaps at the sides)
+          float cx = (x0 + x1) / 2.0f, cy = (y0 + y1) / 2.0f;
+          float rx = fmaxf(0, (x1 - x0) / 2.0f - w / 2), ry = fmaxf(0, (y1 - y0) / 2.0f - w / 2);
+          int n = imax(24, (int)((rx + ry) * 1.6f));          // about one corner every 4 pixels
+          Point pp((int)lroundf(cx + rx), (int)lroundf(cy));
+          for (int k = 1; k <= n; ++k) {
+            float t = k * 2 * PI / n;
+            Point q((int)lroundf(cx + rx * cosf(t)), (int)lroundf(cy + ry * sinf(t)));
+            if (q.X != pp.X || q.Y != pp.Y) { thickLine(cv, pp, q, w); pp = q; }
+          }
+        }
         break;
       case FILLOVAL:
         cv->fillEllipse((x0 + x1) / 2, (y0 + y1) / 2, x1 - x0 + 1, y1 - y0 + 1);
@@ -322,6 +376,7 @@ private:
     Rect v = visible();
     int x0 = imax(m_bx0, v.X1), y0 = imax(m_by0, v.Y1), x1 = imin(m_bx1, v.X2), y1 = imin(m_by1, v.Y2);
     if (x0 > x1 || y0 > y1) return;
+    drawnForReal(canvas());                     // read the screen only once it's finished drawing
     saveUndo(x0, y0, x1, y1);
     FILE * p = fopen(doodleWork().c_str(), "r+b");
     if (!p) return;
@@ -358,7 +413,7 @@ private:
     Rect v = visible();
     if (!v.contains(p)) return;
     Rect s = clientRect(uiOrigin::Screen);
-    canvas()->waitCompletion();
+    drawnForReal(canvas());
     auto isInk = [&](int x, int y) { return fbGet(s.X1 + x, s.Y1 + y) == 0; };
     bool from = isInk(p.X, p.Y);
     if (from == ink) return;
@@ -473,15 +528,22 @@ public:
 
   bool save() {
     if (path.empty()) return saveAs();
+    if (!strcasecmp(fileExt(path.c_str()), "png")) {           // PNG: a few KB instead of 19 KB
+      std::string e = bmpToPNG(doodleWork().c_str(), path.c_str());
+      if (!e.empty()) { gApp->messageBox("Doodle", ("Could not save the picture: " + e).c_str(), "OK", nullptr, nullptr, uiMessageBoxIcon::Error); return false; }
+      markSaved(true);
+      return true;
+    }
     if (!copyTo(path)) { gApp->messageBox("Doodle", "Could not save the picture.", "OK", nullptr, nullptr, uiMessageBoxIcon::Error); return false; }
     markSaved(true);
     return true;
   }
 
   bool saveAs() {
-    std::string p = askFile("Save picture (.bmp)", "Save", path.empty() ? "doodle.bmp" : baseName(path).c_str(), path.empty() ? documentsDir() : dirOf(path));
+    std::string p = askFile("Save picture (.png, or .bmp)", "Save", path.empty() ? "doodle.png" : baseName(path).c_str(), path.empty() ? documentsDir() : dirOf(path));
     if (p.empty()) return false;
-    if (strcasecmp(fileExt(p.c_str()), "bmp") != 0) p += ".bmp";
+    if (strcasecmp(fileExt(p.c_str()), "bmp") != 0 && strcasecmp(fileExt(p.c_str()), "png") != 0) p += ".png";
+    p = fitFlashName(p);
     path = p;
     setTitle(("Doodle - " + baseName(p)).c_str());
     return save();
@@ -489,16 +551,41 @@ public:
 
   void openPic() {
     if (!askSave()) return;
-    std::string p = askFile("Open picture (.bmp)", "Open", "", path.empty() ? documentsDir() : dirOf(path));
+    std::string p = askFile("Open picture (.png or .bmp)", "Open", "", path.empty() ? documentsDir() : dirOf(path));
     if (!p.empty()) loadPic(p);
+  }
+  // a .png: dark pixels become ink (cropped or padded to 480 x 320)
+  void loadPNG(const std::string & p) {
+    std::string err;
+    cvs->wholeChange([&]() {
+      if (!doodleBlank(doodleWork())) { err = "Couldn't make room for it."; return; }
+      FILE * f = fopen(p.c_str(), "rb");
+      FILE * o = f ? fopen(doodleWork().c_str(), "r+b") : nullptr;
+      if (!f || !o) { if (f) fclose(f); err = "Couldn't open it."; return; }
+      int W = 0;
+      uint8_t row[DROW];
+      err = pngr::read(f, [&](int w, int) { W = w; return true; }, [&](int y, const uint8_t * rgb) {
+        if (y >= DH) return;
+        memset(row, 0, DROW);
+        for (int x = 0; x < W && x < DW; ++x) { const uint8_t * q = rgb + x * 3; if (q[0] * 3 + q[1] * 6 + q[2] < 128 * 10) row[x >> 3] |= 0x80 >> (x & 7); }
+        fseek(o, dRowOff(y), SEEK_SET);
+        fwrite(row, 1, DROW, o);
+      });
+      fclose(o); fclose(f);
+    });
+    if (!err.empty()) { gApp->messageBox("Doodle", err.c_str(), "OK", nullptr, nullptr, uiMessageBoxIcon::Warning); return; }
+    path = p;
+    setTitle(("Doodle - " + baseName(p)).c_str());
+    markSaved(true);
   }
   // opens 1-bit .bmp pictures (any size: cropped or padded to 480 x 320)
   void loadPic(const std::string & p) {
+    if (!strcasecmp(fileExt(p.c_str()), "png")) { loadPNG(p); return; }
     FILE * f = fopen(p.c_str(), "rb");
     uint8_t h[BMP_HDR];
     if (!f || fread(h, 1, BMP_HDR, f) != BMP_HDR || h[0] != 'B' || h[1] != 'M' || h[28] != 1) {
       if (f) fclose(f);
-      gApp->messageBox("Doodle", "Doodle opens black and white .bmp files.", "OK", nullptr, nullptr, uiMessageBoxIcon::Warning);
+      gApp->messageBox("Doodle", "Doodle opens .png pictures and black and white .bmp files.", "OK", nullptr, nullptr, uiMessageBoxIcon::Warning);
       return;
     }
     uint32_t data = get32(h + 10), hsz = get32(h + 14);

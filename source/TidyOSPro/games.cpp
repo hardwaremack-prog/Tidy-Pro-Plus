@@ -1,4 +1,4 @@
-// TidyOS games: Sammy the Snake, Minesweeper, Blocks, 2048, Bricks, Paradrop
+// TidyOS games: Sammy the Snake, Minesweeper, Blocks, Realm's Hold, Bricks, Paradrop
 // Small and light: each board only repaints the squares that change.
 #include <Preferences.h>
 #include <deque>
@@ -556,109 +556,6 @@ public:
   }
 };
 
-// ====================================================================== 2048
-
-class Board2048 : public Board {
-public:
-  static const int N = 4, CS = 84;
-  Board2048(uiWindow * p, Point pos) : Board(p, pos, Size(N * CS + 2, N * CS + 2)) { newGame(); }
-
-  int g[N][N];
-  int score = 0;
-  bool over = false, won = false;
-
-  void add() {
-    int empty[16][2], n = 0;
-    for (int y = 0; y < N; ++y) for (int x = 0; x < N; ++x) if (!g[y][x]) { empty[n][0] = x; empty[n][1] = y; ++n; }
-    if (!n) return;
-    int k = esp_random() % n;
-    g[empty[k][1]][empty[k][0]] = (esp_random() % 10) ? 2 : 4;
-  }
-  void report(const char * m) {
-    if (!onScore) return;
-    char b[96];
-    snprintf(b, sizeof(b), "Score %d   Best %d   %s", score, imax(score, bestScore("2048")), m);
-    onScore(score, b);
-  }
-  void newGame() override {
-    memset(g, 0, sizeof(g));
-    score = 0; over = won = false;
-    add(); add();
-    repaint();
-    report("Use the arrow keys to slide the tiles.");
-  }
-  // slide one line toward index 0. returns true when something moved
-  bool slide(int * v[N]) {
-    int out[N] = { 0 }, n = 0, last = 0;
-    bool moved = false;
-    for (int i = 0; i < N; ++i) {
-      if (!*v[i]) continue;
-      if (last && last == *v[i]) { out[n - 1] *= 2; score += out[n - 1]; if (out[n - 1] == 2048 && !won) won = true; last = 0; }
-      else { out[n++] = *v[i]; last = *v[i]; }
-    }
-    for (int i = 0; i < N; ++i) { if (*v[i] != out[i]) moved = true; *v[i] = out[i]; }
-    return moved;
-  }
-  bool canMove() {
-    for (int y = 0; y < N; ++y) for (int x = 0; x < N; ++x) {
-      if (!g[y][x]) return true;
-      if (x + 1 < N && g[y][x] == g[y][x + 1]) return true;
-      if (y + 1 < N && g[y][x] == g[y + 1][x]) return true;
-    }
-    return false;
-  }
-  void key(uiKeyEventInfo const & k) override {
-    if (over) { if (k.VK == VK_SPACE || k.VK == VK_RETURN) newGame(); return; }
-    int dir = -1;
-    if (k.VK == VK_LEFT || k.VK == VK_a || k.VK == VK_A) dir = 0;
-    else if (k.VK == VK_RIGHT || k.VK == VK_d || k.VK == VK_D) dir = 1;
-    else if (k.VK == VK_UP || k.VK == VK_w || k.VK == VK_W) dir = 2;
-    else if (k.VK == VK_DOWN || k.VK == VK_s || k.VK == VK_S) dir = 3;
-    if (dir < 0) return;
-    bool moved = false, wasWon = won;
-    for (int i = 0; i < N; ++i) {
-      int * line[N];
-      for (int j = 0; j < N; ++j) {
-        switch (dir) {
-          case 0: line[j] = &g[i][j]; break;
-          case 1: line[j] = &g[i][N - 1 - j]; break;
-          case 2: line[j] = &g[j][i]; break;
-          default: line[j] = &g[N - 1 - j][i]; break;
-        }
-      }
-      if (slide(line)) moved = true;
-    }
-    if (!moved) return;
-    add();
-    repaint();
-    if (score > bestScore("2048")) saveBest("2048", score);
-    if (!canMove()) { over = true; report("No more moves. Space for a new game."); }
-    else report(won && !wasWon ? "2048! You did it - keep going!" : "");
-  }
-  void paint(Rect const & clip) override {
-    auto cv = canvas();
-    Rect r = cr();
-    cv->setBrushColor(T.shadow);
-    cv->fillRectangle(clip.X1, clip.Y1, clip.X2, clip.Y2);
-    for (int y = 0; y < N; ++y)
-      for (int x = 0; x < N; ++x) {
-        int px = r.X1 + x * CS + 4, py = r.Y1 + y * CS + 4, s = CS - 8;
-        int v = g[y][x];
-        RGB888 bg = !v ? T.face : v < 8 ? T.win : v < 64 ? T.good : v < 512 ? T.accent : T.warn;
-        cv->setBrushColor(bg);
-        cv->fillRectangle(px, py, px + s - 1, py + s - 1);
-        if (!v) continue;
-        char b[8];
-        snprintf(b, sizeof(b), "%d", v);
-        auto f = v < 1000 ? &FONT_std_24 : &FONT_std_18;
-        int w = cv->textExtent(f, b);
-        cv->setPenColor(v < 8 ? T.text : T.accentText);
-        cv->setBrushColor(bg);
-        cv->drawText(f, px + s / 2 - w / 2, py + s / 2 - f->height / 2, b);
-      }
-  }
-};
-
 // ====================================================================== Bricks (Arkanoid-style)
 
 class BricksBoard : public Board {
@@ -1144,6 +1041,7 @@ public:
 };
 
 #include "games2.h"
+#include "games3.h"
 
 // ====================================================================== game windows
 
@@ -1170,14 +1068,14 @@ public:
     frameProps().hasMaximizeButton = false;
     frameProps().hasMinimizeButton = true;
     frameProps().resizeable = false;
-    static const char * titles[10] = { "Sammy the Snake", "Minesweeper", "Blocks", "2048", "Bricks", "Paradrop", "Deep Drill", "Missile Command", "StuntCopter", "Checkers" };
+    static const char * titles[10] = { "Sammy the Snake", "Minesweeper", "Blocks", "Realm's Hold", "Bricks", "Paradrop", "Deep Drill", "Missile Command", "StuntCopter", "Checkers" };
     setTitle(titles[i]);
     Point o = clientOrigin(this);
     int x = o.X + 6, y = o.Y + 6;
     auto nb = S(new uiButton(this, "New game", Point(x, y), Size(90, 22)));
     nb->setFocusIndex(-1);
     int infoX = x + 98;
-    if (i != 1 && i != 3 && i != 9) {               // games that move: a Pause button
+    if (i != 1 && i != 9) {               // games that move: a Pause button
       pauseBtn = S(new uiButton(this, "Pause", Point(infoX, y), Size(64, 22)));
       pauseBtn->setFocusIndex(-1);
       pauseBtn->onClick = [this]() {
@@ -1222,7 +1120,7 @@ public:
       case 7:  board = new MissileBoard(this, Point(x, y)); break;
       case 8:  board = new CopterBoard(this, Point(x, y)); break;
       case 9:  board = new CheckersBoard(this, Point(x, y)); break;
-      default: board = new Board2048(this, Point(x, y)); break;
+      default: board = new RealmBoard(this, Point(x, y)); break;
     }
     if (i == 4 || i == 7) board->hideCursor = true;     // Bricks, Missile Command: own paddle / crosshair
     Size bs = board->size();
@@ -1231,6 +1129,23 @@ public:
     info->labelStyle().textAlign = uiHAlign::Left;
     gApp->resizeWindow(info, Size(imax(60, w - 24 - (infoX - x)), 18));
     gApp->reshapeWindow(this, Rect((SCREEN_W - w) / 2, imax(0, (SCREEN_H - 22 - h) / 2), (SCREEN_W - w) / 2 + w - 1, imax(0, (SCREEN_H - 22 - h) / 2) + h - 1));
+    if (i == 6) {                                   // Deep Drill: Save game / Load game, on the line under the buttons
+      auto db = (DrillBoard *)board;
+      int bx = o.X + w - 2 * o.X - 6 - 2 * 92 - 4, by = y - 20 - 2;
+      gApp->resizeWindow(info, Size(imax(60, bx - infoX - 8), 18));
+      auto sv = S(new uiButton(this, "Save game", Point(bx, by), Size(92, 20)));
+      auto ld = S(new uiButton(this, "Load game", Point(bx + 96, by), Size(92, 20)));
+      sv->setFocusIndex(-1); ld->setFocusIndex(-1);
+      sv->onClick = [this, db]() {
+        info->setText(db->saveGame() ? "Game saved - Load game picks up from here." : "Couldn't save (storage full?)"); info->repaint();
+        gApp->setFocusedWindow(board);
+      };
+      ld->onClick = [this, db]() {
+        info->setText(!DrillBoard::haveSave() ? "No saved game yet - press Save game first." : db->loadGame() ? "Saved game loaded." : "The saved game couldn't be read."); info->repaint();
+        gApp->setFocusedWindow(board);
+      };
+      if (DrillBoard::haveSave()) { info->setText("You have a saved game - press Load game to carry on."); }
+    }
     board->onScore = [this](int, const char * m) {
       if (m && *m) { info->setText(m); info->repaint(); }
       else if (idx == 0) {
@@ -1301,8 +1216,8 @@ public:
     frameProps().hasMinimizeButton = true;
     frameProps().resizeable = false;
     Point o = clientOrigin(this);
-    static const char * names[10] = { "Sammy the Snake", "Minesweeper", "Blocks", "2048", "Bricks", "Paradrop", "Deep Drill", "Missile Command", "StuntCopter", "Checkers" };
-    static const char * about[10] = { "Eat apples, don't bite your tail", "Find the 40 mines", "Stack and clear lines", "Slide tiles to make 2048",
+    static const char * names[10] = { "Sammy the Snake", "Minesweeper", "Blocks", "Realm's Hold", "Bricks", "Paradrop", "Deep Drill", "Missile Command", "StuntCopter", "Checkers" };
+    static const char * about[10] = { "Eat apples, don't bite your tail", "Find the 40 mines", "Stack and clear lines", "Mine, build, train - hold the realm",
                                      "Arkanoid-style: break every brick", "Airborne!-style: guard the gun", "Dig for ore, upgrade your rig",
                                      "Save the cities from missiles", "Drop the stuntman in the hay", "Play checkers against TidyOS" };
     for (int i = 0; i < 10; ++i) {

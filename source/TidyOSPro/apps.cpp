@@ -94,6 +94,33 @@ static std::string joinPath(const char * dir, const char * name)
 // ---------------------------------------------------------------- file picker
 // A light file dialog: the list reads the folder from the card each time it draws, so no
 // list of files is kept in memory (FabGL's own dialog needed ~10 KB and often wasn't usable).
+// Lists a folder (hidden "." names left out). The internal flash (SPIFFS) has no real folders: a file
+// "Pictures/x.png" is just a name with a slash in it (and an empty "Pictures/.Pictures" keeps an empty
+// folder). There the first part of such names shows as one folder, so flash folders look like any others.
+static void forEachEntry(const std::string & dir, std::function<bool(const char *, bool)> cb)
+{
+  DIR * d = opendir(dir.c_str());
+  if (!d) return;
+  bool flash = dir.compare(0, strlen(FLASH_MOUNT), FLASH_MOUNT) == 0;
+  std::vector<std::string> seen;
+  struct dirent * e;
+  while ((e = readdir(d)) != nullptr) {
+    const char * nm = e->d_name;
+    const char * sl = flash ? strchr(nm, '/') : nullptr;
+    if (sl) {
+      std::string f(nm, sl - nm);
+      if (f.empty() || f[0] == '.' || std::find(seen.begin(), seen.end(), f) != seen.end()) continue;
+      seen.push_back(f);
+      if (!cb(f.c_str(), true)) break;
+      continue;
+    }
+    if (nm[0] == '.') continue;
+    if (!strcmp(nm, "view.raw") || !strcmp(nm, "doodle-undo.bin")) continue;   // TidyOS's own scratch files (Pictures, Doodle)
+    if (!cb(nm, e->d_type == DT_DIR)) break;
+  }
+  closedir(d);
+}
+
 class FileList : public uiControl {
 public:
   static const int RH = 18;
@@ -117,24 +144,13 @@ public:
   // entry i (".." first when there is a parent folder); streams the folder every time
   bool entry(int i, std::string & name, bool & isDir) {
     if (hasUp()) { if (i == 0) { name = ".."; isDir = true; return true; } --i; }
-    DIR * d = opendir(dir.c_str());
-    if (!d) return false;
-    struct dirent * e;
     bool found = false;
-    while ((e = readdir(d)) != nullptr) {
-      if (e->d_name[0] == '.') continue;
-      if (i-- == 0) { name = e->d_name; isDir = e->d_type == DT_DIR; found = true; break; }
-    }
-    closedir(d);
+    forEachEntry(dir, [&](const char * nm, bool dirp) { if (i-- == 0) { name = nm; isDir = dirp; found = true; return false; } return true; });
     return found;
   }
   int countAll() {
     int n = hasUp() ? 1 : 0;
-    DIR * d = opendir(dir.c_str());
-    if (!d) return n;
-    struct dirent * e;
-    while ((e = readdir(d)) != nullptr) if (e->d_name[0] != '.') ++n;
-    closedir(d);
+    forEachEntry(dir, [&](const char *, bool) { ++n; return true; });
     return n;
   }
   void setDir(const std::string & d) { if (d != dir) marked.clear(); dir = d; top = 0; sel = -1; count = countAll(); repaint(); }
@@ -176,23 +192,38 @@ public:
           if (s) cv->fillRectangle(cr.X1, y, cr.X2, y + RH - 1);
           cv->setPenColor(s ? T.accentText : T.text);
           char b[80];
-          if (multi && !isDir) snprintf(b, sizeof(b), "%s %s", mk ? "[x]" : "[  ]", nm);
-          else snprintf(b, sizeof(b), isDir ? "[%s]" : "%s", nm);
-          cv->drawText(&FONT_std_14, cr.X1 + 6, y + 2, b);
+          std::string shown = toLatin1(nm);                 // accented letters (é, ü) as the font has them
+          if (multi && !isDir) snprintf(b, sizeof(b), "%s %s", mk ? "[x]" : "[  ]", shown.c_str());
+          else snprintf(b, sizeof(b), isDir ? "[%s]" : "%s", shown.c_str());
+          // the size, on the right (files only)
+          int nameRight = cr.X2 - 6;
+          if (!isDir) {
+            long sz = fileSize(joinPath(dir.c_str(), nm).c_str());
+            if (sz >= 0) {
+              char z[16];
+              if (sz < 1024) snprintf(z, sizeof(z), "%ld B", sz);
+              else if (sz < 1024L * 1024) snprintf(z, sizeof(z), "%ld KB", (sz + 1023) / 1024);
+              else snprintf(z, sizeof(z), "%.1f MB", sz / 1048576.0);
+              int zw = cv->textExtent(&FONT_std_12, z);
+              cv->setPenColor(s ? T.accentText : (T.shadow == T.win ? T.text : T.shadow));
+              cv->drawText(&FONT_std_12, cr.X2 - 6 - zw, y + 3, z);
+              cv->setPenColor(s ? T.accentText : T.text);
+              nameRight = cr.X2 - 6 - zw - 10;
+            }
+          }
+          std::string nmT = b;                              // a long name stops short of the size
+          while (nmT.size() > 4 && cr.X1 + 6 + cv->textExtent(&FONT_std_14, nmT.c_str()) > nameRight) { nmT.resize(nmT.size() - 4); nmT += "..."; }
+          cv->drawText(&FONT_std_14, cr.X1 + 6, y + 2, nmT.c_str());
           ++row;
         };
         if (hasUp()) { if (skip > 0) --skip; else drawRow("..", true); ++idx; }
-        DIR * d = opendir(dir.c_str());
-        if (d) {
-          struct dirent * en;
-          while (row < rows() && (en = readdir(d)) != nullptr) {
-            if (en->d_name[0] == '.') continue;
-            if (skip > 0) { --skip; ++idx; continue; }
-            drawRow(en->d_name, en->d_type == DT_DIR);
-            ++idx;
-          }
-          closedir(d);
-        }
+        forEachEntry(dir, [&](const char * nm, bool dirp) {
+          if (row >= rows()) return false;
+          if (skip > 0) { --skip; ++idx; return true; }
+          drawRow(nm, dirp);
+          ++idx;
+          return true;
+        });
         if (count == 0 || (count == 1 && hasUp() && row <= 1)) {
           cv->setPenColor(T.shadow); cv->setBrushColor(T.win);
           cv->drawText(&FONT_std_12, cr.X1 + 6, cr.Y1 + row * RH + 4, "(no files here)");
@@ -1601,6 +1632,7 @@ void openBrowser(const char * url)
 void openDoodleFile(const char * path);     // doodle_app.h
 void openPictures(const char * file);       // media_apps.h
 void openMusicFile(const char * file);
+std::string bmpToPNG(const char * src, const char * dst);   // shot.cpp
 static bool isMusicFileName(const char * n) { const char * e = fileExt(n); return !strcmp(e, "mp3") || !strcmp(e, "m4a") || !strcmp(e, "wav") || !strcmp(e, "ogg") || !strcmp(e, "opus") || !strcmp(e, "mid") || !strcmp(e, "midi"); }
 
 void openCleanup();
@@ -1641,8 +1673,9 @@ public:
     multiBtn = button("Select several", bx, cy + 140, 122);
     multiBtn->onClick = [this]() { setMulti(!fl->multi); };
     button("Clean up...", bx, cy + 168, 122)->onClick = []() { openCleanup(); };
-    button("New note",   bx, cy + 202, 122)->onClick = []() { openNeat(nullptr); };
-    button("New sheet",  bx, cy + 230, 122)->onClick = []() { openTidy(nullptr); };
+    button("New note",   bx, cy + 196, 60)->onClick = []() { openNeat(nullptr); };
+    button("New sheet",  bx + 62, cy + 196, 60)->onClick = []() { openTidy(nullptr); };
+    button("BMP to PNG", bx, cy + 226, 122)->onClick = [this]() { toPNG(); };
     shareBtn = button("", bx, cy + 262, 122, 36);
     shareBtn->onClick = [this]() { fileServerSet(!fileServerOn()); updateShare(); };
     button("Scroll up",  bx, cy + 304, 122)->onClick = [this]() { fl->scroll(-10); };
@@ -1705,7 +1738,7 @@ public:
   void newFolder() {
     char n[32] = "";
     if (gApp->inputBox("New folder", "Name", n, sizeof(n) - 1, "Create", "Cancel") == uiMessageBoxResult::Button1 && n[0]) {
-      mkdir(joinPath(fl->dir.c_str(), n).c_str(), 0775);
+      makeFolder(joinPath(fl->dir.c_str(), n));
       fl->setDir(fl->dir);
     }
   }
@@ -1715,13 +1748,53 @@ public:
     char n[48];
     strlcpy(n, selName.c_str(), sizeof(n));
     if (gApp->inputBox("Rename", "New name", n, sizeof(n) - 1, "Rename", "Cancel") == uiMessageBoxResult::Button1 && n[0]) {
-      ::rename(selPath().c_str(), joinPath(fl->dir.c_str(), n).c_str());
+      if (::rename(selPath().c_str(), joinPath(fl->dir.c_str(), n).c_str()) != 0)
+        gApp->messageBox("Rename", fl->dir.compare(0, strlen(FLASH_MOUNT), FLASH_MOUNT) == 0
+                         ? "Couldn't rename it. On the internal flash a name can be 31 characters with its folder, and folders can't be renamed."
+                         : "Couldn't rename it.", "OK", nullptr, nullptr, uiMessageBoxIcon::Warning);
       selName = n;
       fl->setDir(fl->dir);
       updateInfo();
     }
   }
 
+  // BMP to PNG: the clicked .bmp, or every ticked one, saved as a much smaller .png beside it; the BMPs go
+  // once they've all been converted (asked once)
+  void toPNG() {
+    std::vector<std::string> names = fl->multi ? fl->marked : std::vector<std::string>();
+    if (names.empty() && !selName.empty() && !selDir) names.push_back(selName);
+    std::vector<std::string> bmps;
+    for (auto & n : names) { const char * e = fileExt(n.c_str()); if (!strcmp(e, "bmp")) bmps.push_back(n); }
+    if (bmps.empty()) { info->setText("Click a .bmp picture first (or tick several with Select several)."); info->repaint(); return; }
+    long before = 0, after = 0; int ok = 0; std::string err;
+    remove(dataPath("view.raw").c_str());          // Pictures' cache: its room on the flash goes to the PNGs
+    std::vector<std::string> done;
+    for (size_t k = 0; k < bmps.size(); ++k) {
+      char b[90]; snprintf(b, sizeof(b), "Converting %d of %d: %.40s", (int)k + 1, (int)bmps.size(), bmps[k].c_str());
+      info->setText(b); info->repaint();
+      std::string src = joinPath(fl->dir.c_str(), bmps[k].c_str());
+      std::string dst = fitFlashName(src.substr(0, src.size() - 4) + ".png");
+      std::string e = bmpToPNG(src.c_str(), dst.c_str());
+      if (!e.empty()) { err = bmps[k] + ": " + e; continue; }
+      long a = fileSize(src.c_str()), z = fileSize(dst.c_str());
+      if (z >= a) { remove(dst.c_str()); continue; }        // a photo that doesn't shrink: leave it as it was
+      before += a; after += z; ++ok; done.push_back(src);
+    }
+    char m[220];
+    if (!ok) {
+      snprintf(m, sizeof(m), "%s", err.empty() ? "Nothing converted - those pictures wouldn't get any smaller as PNG." : err.substr(0, 200).c_str());
+      info->setText(m); info->repaint(); fl->setDir(fl->dir); return;
+    }
+    snprintf(m, sizeof(m), "Made %d PNG%s: %ld KB instead of %ld KB. Delete the old BMP%s to free %ld KB?", ok, ok == 1 ? "" : "s",
+             (after + 1023) / 1024, (before + 1023) / 1024, ok == 1 ? "" : "s", (before - after) / 1024);
+    bool del = gApp->messageBox("BMP to PNG", m, "Delete BMPs", "Keep them", nullptr, uiMessageBoxIcon::Question) == uiMessageBoxResult::Button1;
+    if (del) for (auto & p : done) remove(p.c_str());
+    selName.clear(); fl->marked.clear();
+    fl->setDir(fl->dir);
+    snprintf(m, sizeof(m), "Converted %d to PNG (%ld KB, was %ld KB)%s%s", ok, (after + 1023) / 1024, (before + 1023) / 1024,
+             del ? " - BMPs deleted" : "", err.empty() ? "" : " - one couldn't be converted");
+    info->setText(m); info->repaint();
+  }
   // Move to...: pick the folder (and, if you like, a new name) in the file picker. With several ticked, they all go
   // to the folder picked (the name in the picker doesn't matter then).
   void moveSel() {
@@ -1732,10 +1805,12 @@ public:
     std::string to = askFile(title.c_str(), "Move here", names[0].c_str(), fl->dir);
     if (to.empty()) return;
     std::string destDir = dirOf(to);
-    int moved = 0, failed = 0;
+    int moved = 0, failed = 0, shortened = 0;
     for (size_t i = 0; i < names.size(); ++i) {
       std::string from = joinPath(fl->dir.c_str(), names[i].c_str());
       std::string dest = names.size() == 1 ? to : joinPath(destDir.c_str(), names[i].c_str());
+      std::string fit = fitFlashName(dest);        // (a name too long for where it's going is shortened)
+      if (fit != dest) { dest = fit; ++shortened; }
       if (dest == from) continue;
       if (fileSize(dest.c_str()) >= 0) {
         std::string q = names[i] + " is already there. Replace it?";
@@ -1747,8 +1822,10 @@ public:
     selName.clear();
     fl->marked.clear();
     fl->setDir(fl->dir);
-    char b[110];
-    snprintf(b, sizeof(b), "Moved %d file%s to %.50s%s", moved, moved == 1 ? "" : "s", destDir.c_str(), failed ? " - some couldn't be moved (room?)" : "");
+    char b[140];
+    snprintf(b, sizeof(b), "Moved %d file%s to %.50s%s%s", moved, moved == 1 ? "" : "s", destDir.c_str(),
+             shortened ? " (long names shortened)" : "",
+             failed ? (gFlashMounted && destDir.compare(0, strlen(FLASH_MOUNT), FLASH_MOUNT) == 0 ? " - some didn't fit: the flash is full" : " - some couldn't be moved") : "");
     info->setText(b); info->repaint();
     storageChanged();
   }
@@ -1787,7 +1864,15 @@ public:
     } else if (!url.empty())
       snprintf(b, sizeof(b), "Sharing on Wi-Fi: open %s in a browser", url.c_str());
     else if (sd ? FileBrowser::getFSInfo(DriveType::SDCard, 0, &total, &used) : internalFSInfo(total, used))
-      snprintf(b, sizeof(b), "%s   %.2f MB free of %.1f MB", fl->dir.c_str(), (total - used) / 1048576.0, total / 1048576.0);
+    {
+      auto sz = [](int64_t v, char * o, size_t n) {          // KB under a megabyte
+        if (v >= 1000LL << 20) snprintf(o, n, "%.1f GB", v / 1073741824.0);
+        else if (v >= 1LL << 20) snprintf(o, n, "%.2f MB", v / 1048576.0);
+        else snprintf(o, n, "%lld KB", (long long)(v >> 10));
+      };
+      char fr[20], to[20]; sz(total - used, fr, sizeof(fr)); sz(total, to, sizeof(to));
+      snprintf(b, sizeof(b), "%.50s   %s free of %s", fl->dir.c_str(), fr, to);
+    }
     else
       snprintf(b, sizeof(b), "%s", fl->dir.c_str());
     info->setText(b);
@@ -2028,6 +2113,9 @@ public:
       }
       netConnect(ssidEd->text(), passEd->text());
       settingsSave();
+#ifdef TIDYOS_HTML5
+      hotBtn->setText("Run TidyOS Hotspot"); hotBtn->repaint();   // (Connect switches hotspot-only mode off)
+#endif
     };
     button("Find networks", cx + 290, y + 19, 120)->onClick = [this]() { netScanStart(); scanning = true; setWifiText("Looking for networks..."); };
 #ifdef TIDYOS_HTML5
@@ -2107,7 +2195,7 @@ public:
     dstCb->setChecked(gSet.dst);
     label("Daylight saving", cx + 208, y + 22, 110, 18);
     colorsBtn = button("", cx + 330, y + 19, 256);
-    colorsBtn->onClick = [this]() { colors = colors == 0 ? 8 : colors == 8 ? 4 : colors == 4 ? 2 : 0; showColors(); };
+    colorsBtn->onClick = [this]() { colors = colors == 2 ? 0 : 2; showColors(); };   // Auto (4 colours) or black & white: 8 no longer fit
     showColors();
 
     y += 50;
@@ -2222,7 +2310,8 @@ public:
         setWifiText(n ? "Pick your network" : "No networks found");
       }
     } else {
-      setWifiText(netConnected() ? "Connected!" : (gSet.ssid.length() ? "Not connected" : ""));
+      std::string why = netJoinProblem();
+      setWifiText(netConnected() ? "Connected!" : !why.empty() ? why.c_str() : (gSet.ssid.length() ? "Not connected" : ""));
     }
     int n = inputFoundCount();
     if (n != devCount) {
@@ -2452,6 +2541,7 @@ void openMessages()
     return;
   }
   if (!msgStarted() && netReachable()) msgBegin();          // on the hotspot too (work, the car): the Coms mesh needs no home Wi-Fi
+  if (msgPaused()) msgResume();        // Optimize paused it: opening Messages brings it back
   if (!msgStarted()) {
     gApp->messageBox("Messages", "Messages start once Wi-Fi is up (home Wi-Fi, or the TidyOS hotspot).", "OK", nullptr, nullptr, uiMessageBoxIcon::Info);
     return;
@@ -3322,6 +3412,234 @@ public:
 };
 AppFrame * TaskManagerApp::inst = nullptr;
 
+
+// ====================================================================== About TidyOS (click the logo on the bar)
+// Text kept in flash (costs no RAM); a small view word-wraps and scrolls it. "#" starts a heading line.
+static const char ABOUT_TEXT[] =
+"#A real computer on a $5 chip\n"
+"TidyOS turns one ESP32 board - smaller than a stick of gum - into a full desktop computer: windows, a mouse, "
+"a word processor, a spreadsheet, bills, a to-do list, pictures, music, a web browser, a password safe, "
+"messages, games and more. Any phone, tablet or PC on the Wi-Fi becomes its screen, keyboard and mouse.\n"
+"#Real multitasking\n"
+"This is not one program pretending. TidyOS runs on FreeRTOS, a real-time operating system with preemptive "
+"multitasking: the scheduler switches tasks a thousand times a second across BOTH processor cores. Music plays, "
+"the screen streams to your browser, Wi-Fi keeps working, the little OLED updates and your apps all run at once, "
+"and no app can hog the machine. The CPU graph by the clock shows the two cores at work.\n"
+"#Half a megabyte\n"
+"The whole system lives in about 520 KB of memory - half a megabyte, the same as a 1984 Macintosh 512K. Of that, "
+"only about 245 KB is left for the system and every open app together, after Wi-Fi and the screen take their share. "
+"Every buffer, picture and window is squeezed to fit: pictures are cached 4 bits a pixel, documents stream from storage "
+"instead of sitting in memory, and the Optimize button hands memory back the moment it's not needed.\n"
+"#Two ways to see it: VGA and HTML5\n"
+"VGA edition: the ESP32 makes a real 640 x 480 VGA monitor signal by itself. A handful of resistors on its pins form a "
+"tiny digital-to-analogue converter, and the chip's I2S hardware pours pixels out with DMA at 25 million a second, "
+"with exact sync pulses, while the processors keep running your apps. A Bluetooth keyboard and mouse connect to it "
+"wirelessly. No graphics card, no video chip - just timing done right.\n"
+"HTML5 edition: no monitor at all. The board keeps its screen in memory and streams it over Wi-Fi to a web page in any "
+"browser - phone, tablet or PC. It works out which small pieces of the screen changed (by fingerprinting every row in "
+"pieces) and sends only those, compressed, many times a second, so it stays smooth on a little chip. Your keyboard "
+"and mouse travel back the other way, key by key and click by click, as if they were plugged in.\n"
+"Sound goes too: songs stream from the board's own little web server and play in the browser, MIDI music is read on "
+"the board and played by a synthesizer written into the page, and the clock's alarm beeps through your speakers. "
+"Files drag and drop from your computer onto the desktop, pictures can open in full colour, and the page even fetches "
+"weather, headlines and stock prices for the board. A $5 chip with no screen, no speaker and no keyboard ends up with "
+"all three, on any device you already own.\n"
+"#Smaller and smarter, not bigger\n"
+"When space is tight, the answer is better squeezing, not more hardware. Screenshots and pictures save as PNG through "
+"TidyOS's own compressor: a whole screen in about 15 KB instead of 900 KB as a BMP, every pixel exact - and the BMP to PNG "
+"button shrinks old pictures the same way. Music can be Opus, the modern codec that sounds like an MP3 at about a third "
+"of the size: the flasher page turns MP3, WAV and FLAC into Opus right in your browser, keeping the title, artist and "
+"cover, so a 3.8 MB song becomes about 1.4 MB and photos shrink from megabytes to a couple of hundred KB. "
+"MIDI songs are only a few KB each and still fill the room with music. The spelling dictionary, the world map and the "
+"field guides are packed to a fraction of their size, and documents load a piece at a time. That is how a computer "
+"with half a megabyte of memory and a few megabytes of storage holds a whole office, a jukebox and a game shelf.\n"
+"#About 23,000 lines of code\n"
+"Around 23,000 lines of C++ make up the system and its apps, plus about 3,000 more of built-in data (a spelling "
+"dictionary, a world map, field guides). Its own PNG picture compressor and reader, MIDI player, spreadsheet engine, "
+"Excel and Word readers, encryption (AES-256 and PBKDF2 in Latch), a web server, a screen streamer and a sunlit-earth "
+"map are all written to run in a few kilobytes each.\n"
+"#Made possible by 2026 tech\n"
+"Modern hardware does the heavy lifting: a dual-core 240 MHz chip with Wi-Fi and Bluetooth built in, costing less than "
+"a sandwich. Modern software does the rest: the web browser is the display, so no screen or keyboard has to be wired up. "
+"And it was built with AI - Claude helped write, test and tune the code piece by piece, hunting down crashes, memory "
+"leaks and wasted bytes, to make a stable machine out of very little. This is experimental code, pushed hard.\n"
+"#Compared with a 1984 Macintosh 512K\n"
+"Macintosh 512K: Motorola 68000 at 7.8 MHz, one task at a time, 512 KB of memory, 400 KB floppy disk, "
+"512 x 342 black-and-white screen, no networking built in, a 60 watt power supply, 16.5 lb (7.5 kg), and $3,195 "
+"(about $9,800 today).\n"
+"ESP32 running TidyOS: two cores at 240 MHz - very roughly 500 times the processing power - preemptive multitasking, "
+"520 KB of memory, 4 MB of flash plus an SD card of many gigabytes, a 640 x 480 colour desktop, Wi-Fi and Bluetooth, "
+"about half a watt, a few grams, and about $5.\n"
+"Around a hundred times less power than the Mac, for far more computer.\n"
+"#A mesh radio network with no towers\n"
+"Switch on the Coms mesh and TidyOS boards talk straight to each other over 2.4 GHz using ESP-NOW, with no router, "
+"no internet and no phone network. Every board that hears a message passes it on, so a message hops from board to "
+"board - up to 255 hops - and a delivery receipt comes back the same way. One board reaches a few hundred feet "
+"through a house, much further in the open; put one up high - an attic, a tower, a hilltop - with a clear line of "
+"sight and it can link whole neighbourhoods. With enough boards spread out, a message can cross a town or a city, "
+"carried by $5 chips running on power banks and sunlight. It speaks the same language as the Shelf boards, so they "
+"join the same mesh.\n"
+"#Built for when the grid goes down\n"
+"Half a watt means it runs for days on a phone power bank: a common 10,000 mAh bank (about 37 watt-hours) keeps it "
+"going roughly three days non-stop. A small 5-10 watt solar panel runs it all day and refills the bank. It needs no "
+"internet: it makes its own Wi-Fi hotspot, so any phone or tablet nearby becomes its screen. Write and print "
+"documents, keep lists, bills and passwords, read field guides, check the time around the world, play music and "
+"games, and pass messages over the mesh - on less power than a night light.\n"
+"#This board\n";
+
+class AboutView : public uiControl {
+public:
+  int top = 0;               // first line shown
+  std::string live;          // the live facts about this board, added at the end
+  std::function<void()> onScroll;   // brings the live facts up to date before a redraw
+  // the wrapped lines, worked out once (and again when the live facts change): word by word, each word measured once
+  struct Line { uint8_t head, part; uint16_t off, len; };      // a piece of the text (no copies: saves RAM)
+  std::vector<Line> lines;
+  bool stale = true;
+  AboutView(uiWindow * p, Point pos, Size sz) : uiControl(p, pos, sz, true, 0) {
+    windowStyle().borderSize = 1; windowStyle().borderColor = T.shadow;
+    windowStyle().activeBorderColor = T.shadow; windowStyle().focusedBorderColor = T.shadow;
+    windowProps().focusable = true;
+  }
+  void setLive(const std::string & s) { if (s != live) { live = s; stale = true; } }
+  static const int SB = 14;                        // the scroll bar on the right
+  bool dragging = false; int dragDy = 0;
+  // the thumb's place on the bar (y1, y2), from where the text is scrolled to
+  void thumb(const Rect & cr, int & y1, int & y2) {
+    int n = imax(1, (int)lines.size()), rows = rowsShown(), h = cr.height() - 2;
+    int th = imax(20, h * imin(rows, n) / n);
+    int range = imax(1, n - rows);
+    y1 = cr.Y1 + 1 + (h - th) * imin(top, range) / range; y2 = y1 + th - 1;
+  }
+  void drawBar(Canvas * cv, const Rect & cr) {
+    int x1 = cr.X2 - SB + 1, x2 = cr.X2;
+    cv->setBrushColor(T.face); cv->fillRectangle(x1, cr.Y1, x2, cr.Y2);
+    cv->setPenColor(T.shadow); cv->drawLine(x1, cr.Y1, x1, cr.Y2);
+    int y1, y2; thumb(cr, y1, y2);
+    cv->setBrushColor(dragging ? T.accent : T.shadow); cv->fillRectangle(x1 + 3, y1, x2 - 2, y2);
+  }
+  void scrollTo(int t) { t = imax(0, imin(imax(0, (int)lines.size() - rowsShown()), t)); if (t != top) { top = t; if (onScroll) onScroll(); repaint(); } }
+  int rowsShown() { return clientRect(uiOrigin::Window).height() / 16; }
+  void scroll(int by) { int t = imax(0, imin(imax(0, (int)lines.size() - rowsShown()), top + by)); if (t != top) { top = t; if (onScroll) onScroll(); repaint(); } }
+  const char * src(int part) { return part == 0 ? ABOUT_TEXT : live.c_str(); }
+  void wrapPara(Canvas * cv, int part, size_t start, size_t n, bool head, int width) {
+    const fabgl::FontInfo * f = head ? &FONT_std_16 : &FONT_std_14;
+    const char * p = src(part) + start;
+    int spW = cv->textExtent(f, " ");
+    char w[64];
+    long ls = -1; size_t le = 0; int curW = 0;       // the line so far: [ls, le)
+    size_t i = 0;
+    while (i < n) {
+      while (i < n && p[i] == ' ') ++i;
+      size_t s = i; while (i < n && p[i] != ' ') ++i;
+      if (i == s) break;
+      size_t wl = imin((int)(i - s), (int)sizeof(w) - 1); memcpy(w, p + s, wl); w[wl] = 0;
+      int ww = cv->textExtent(f, w);
+      if (ls >= 0 && curW + spW + ww > width) { lines.push_back({ (uint8_t)head, (uint8_t)part, (uint16_t)(start + ls), (uint16_t)(le - ls) }); ls = -1; curW = 0; }
+      if (ls < 0) { ls = s; curW = ww; } else curW += spW + ww;
+      le = i;
+    }
+    if (ls >= 0) lines.push_back({ (uint8_t)head, (uint8_t)part, (uint16_t)(start + ls), (uint16_t)(le - ls) });
+  }
+  void build(Canvas * cv, int width) {
+    lines.clear();
+    for (int part = 0; part < 2; ++part) {
+      const char * base = src(part), * t = base;
+      while (*t) {
+        const char * e = strchr(t, '\n'); size_t n = e ? (size_t)(e - t) : strlen(t);
+        bool head = n && t[0] == '#';
+        if (head) { if (!lines.empty()) lines.push_back({ 0, 0, 0, 0 }); wrapPara(cv, part, t + 1 - base, n - 1, true, width); }
+        else if (n) wrapPara(cv, part, t - base, n, false, width);
+        t += n; if (*t == '\n') ++t;
+      }
+    }
+    stale = false;
+  }
+  void processEvent(uiEvent * e) override {
+    uiControl::processEvent(e);
+    if (e->id == UIEVT_MOUSEWHEEL) { scroll(-e->params.mouse.status.wheelDelta * 2); return; }
+    if (e->id == UIEVT_KEYDOWN) {
+      int vk = e->params.key.VK;
+      if (vk == VK_DOWN) scroll(1); else if (vk == VK_UP) scroll(-1);
+      else if (vk == VK_PAGEDOWN || vk == VK_SPACE) scroll(rowsShown() - 2); else if (vk == VK_PAGEUP) scroll(-(rowsShown() - 2));
+      return;
+    }
+    if (e->id == UIEVT_MOUSEBUTTONDOWN || e->id == UIEVT_MOUSEMOVE || e->id == UIEVT_MOUSEBUTTONUP) {
+      Rect cr = clientRect(uiOrigin::Window);
+      int mx = e->params.mouse.status.X, my = e->params.mouse.status.Y;
+      int y1, y2; thumb(cr, y1, y2);
+      int range = imax(1, (int)lines.size() - rowsShown()), h = cr.height() - 2 - (y2 - y1 + 1);
+      if (e->id == UIEVT_MOUSEBUTTONDOWN && mx > cr.X2 - SB) {
+        if (my < y1) scroll(-(rowsShown() - 2));            // above the thumb: a page up
+        else if (my > y2) scroll(rowsShown() - 2);          // below: a page down
+        else { dragging = true; dragDy = my - y1; repaint(); }
+      } else if (e->id == UIEVT_MOUSEMOVE && dragging && h > 0) {
+        scrollTo((my - dragDy - cr.Y1 - 1) * range / h);
+      } else if (e->id == UIEVT_MOUSEBUTTONUP && dragging) { dragging = false; repaint(); }
+      return;
+    }
+    if (e->id != UIEVT_PAINT) return;
+    Rect cr = clientRect(uiOrigin::Window);
+    beginPaint(e, cr);
+    auto cv = canvas();
+    if (stale) build(cv, cr.width() - 20 - SB);
+    cv->setBrushColor(T.win);
+    cv->fillRectangle(cr);
+    int rows = rowsShown();
+    char t[160];
+    for (int k = top; k < (int)lines.size() && k < top + rows; ++k) {
+      if (!lines[k].len) continue;
+      size_t n = imin((int)lines[k].len, (int)sizeof(t) - 1);
+      memcpy(t, src(lines[k].part) + lines[k].off, n); t[n] = 0;
+      cv->setBrushColor(T.win);
+      cv->setPenColor(lines[k].head ? T.accent : T.text);
+      cv->drawText(lines[k].head ? &FONT_std_16 : &FONT_std_14, cr.X1 + 10, cr.Y1 + 2 + (k - top) * 16, t);
+    }
+    drawBar(cv, cr);
+  }
+};
+
+class AboutApp : public AppFrame {
+public:
+  static AppFrame * inst;
+  AboutView * view;
+  uiLabel * pos;
+  AboutApp() : AppFrame("About TidyOS", Point(40, 20), Size(560, 420), &inst) {
+    view = new AboutView(this, Point(cx, cy), Size(536, 336));
+    int by = cy + 344;
+    button("Scroll up", cx, by, 110)->onClick = [this]() { view->scroll(-5); };     // a few lines at a time
+    button("Scroll down", cx + 116, by, 110)->onClick = [this]() { view->scroll(5); };
+    button("Close", cx + 536 - 80, by, 80)->onClick = [this]() { uiEvent ev(this, UIEVT_CLOSE); gApp->postEvent(&ev); };
+    refresh();
+    view->onScroll = [this]() { refresh(); };       // (no timer: redrawing every few seconds made it flash)
+  }
+  void refresh() {
+    static char b[640];                             // (static: kept off the small UI stack)
+    char net[64] = "Not on home Wi-Fi.";
+    if (WiFi.status() == WL_CONNECTED) { IPAddress ip = WiFi.localIP(); snprintf(net, sizeof(net), "On Wi-Fi at %u.%u.%u.%u, signal %d dBm.", ip[0], ip[1], ip[2], ip[3], (int)WiFi.RSSI()); }
+    unsigned long up = (unsigned long)(esp_timer_get_time() / 1000000ULL);
+    int64_t t = 0, u = 0; char fl[48] = "";
+    if (gFlashMounted && FileBrowser::getFSInfo(DriveType::SPIFFS, 0, &t, &u)) snprintf(fl, sizeof(fl), ", %u KB of its own storage free", (unsigned)((t - u) / 1024));
+    snprintf(b, sizeof(b),
+      "TidyOS " TIDYOS_VERSION ", board %s. Chip: %s revision %d, %d cores at %u MHz. Flash chip: %u MB%s. "
+      "Memory: %u KB free of %u KB right now, %u KB the lowest it's been. Running %uh %um without a restart. "
+      "Screen: %d colours. %s\n",
+      boardId().c_str(), ESP.getChipModel(), (int)ESP.getChipRevision(), (int)ESP.getChipCores(), (unsigned)getCpuFrequencyMhz(),
+      (unsigned)(ESP.getFlashChipSize() >> 20), fl,
+      (unsigned)(ramFree() / 1024), (unsigned)(heap_caps_get_total_size(MALLOC_CAP_8BIT) / 1024),
+      (unsigned)(heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT) / 1024), (unsigned)(up / 3600), (unsigned)(up / 60 % 60),
+      gColors, net);
+    view->setLive(b);
+  }
+};
+AppFrame * AboutApp::inst = nullptr;
+
+void openAbout()
+{
+  if (!AboutApp::inst) new AboutApp();
+  AboutApp::inst->open();
+}
+
 void openSystem()
 {
   if (!TaskManagerApp::inst) new TaskManagerApp();
@@ -3636,35 +3954,38 @@ void openPing()
 //   Status light   ~2 KB   (the little task that fades it)
 
 #include "led.h"
+void oledBegin();     // oled.h (built into core.cpp)
+void oledStop();
+void deskNewsSet(bool on);   // desk_panel.h
 
 class SwitchesApp : public AppFrame {
 public:
   static AppFrame * inst;
-  uiButton * sw[5];
-  uiLabel  * note[5];
+  uiButton * sw[6];
+  uiLabel  * note[6];
   uiLabel  * sdInfo, * mem;
 
-  SwitchesApp() : AppFrame("Switches", Point(110, 14), Size(420, 440), &inst) {
+  SwitchesApp() : AppFrame("Switches", Point(110, 4), Size(420, 452), &inst) {
 #if defined(TIDYOS_XIAO)
-    static const char * names[5] = { "SD card", "Wireless mesh", "VGA monitor", "OLED screen", "OLED sleep" };   // (no LED or GPS header)
+    static const char * names[6] = { "SD card", "Wireless mesh", "VGA monitor", "OLED screen", "OLED sleep", "CPU graph" };   // (no LED or GPS header)
 #elif defined(TIDYOS_V3)
-    static const char * names[5] = { "SD card", "Wireless mesh", "Status light", "OLED screen", "OLED sleep" };   // (a V3 has no GPS header)
+    static const char * names[6] = { "SD card", "Wireless mesh", "Status light", "OLED screen", "OLED sleep", "CPU graph" };   // (a V3 has no GPS header)
 #else
-    static const char * names[5] = { "SD card", "Wireless mesh", "Status light", "GPS module", "OLED sleep" };
+    static const char * names[6] = { "SD card", "Wireless mesh", "Status light", "GPS module", "OLED sleep", "CPU graph" };
 #endif
-    for (int i = 0; i < 5; ++i) {
-      int y = cy + 4 + i * 74;
+    for (int i = 0; i < 6; ++i) {
+      int y = cy + 4 + i * 64;
       auto l = label(names[i], cx + 4, y + 8, 150, 24);
       l->labelStyle().textFont = &FONT_std_18;
       sw[i] = button("", cx + 250, y, 150, 38);
       sw[i]->buttonStyle().textFont = &FONT_std_18;
       sw[i]->onClick = [this, i]() { flip(i); };
-      note[i] = label("", cx + 4, y + 44, 400, 18);
+      note[i] = label("", cx + 4, y + 42, 400, 18);
       note[i]->labelStyle().textFont = &FONT_std_12;
     }
-    sdInfo = label("", cx + 4, cy + 4 + 62, 240, 18);   // (left of the next row's button)
+    sdInfo = label("", cx + 4, cy + 4 + 56, 240, 18);   // (left of the next row's button)
     sdInfo->labelStyle().textFont = &FONT_std_12;
-    mem = label("", cx + 4, cy + 372, 400, 18);
+    mem = label("", cx + 4, cy + 4 + 6 * 64, 400, 18);
     mem->labelStyle().textFont = &FONT_std_12;
     refresh();
     startTimer(1000);
@@ -3708,9 +4029,13 @@ public:
       gSet.gpsOn = !gSet.gpsOn;
 #endif
       settingsSave();
-    } else {
+    } else if (i == 4) {
       gSet.oledSleep = !gSet.oledSleep;
       settingsSave();
+    } else {
+      gSet.cpuGraph = !gSet.cpuGraph;           // the CPU history box by the clock
+      settingsSave();
+      storageChanged();                          // (repaints the taskbar)
     }
     refresh();
   }
@@ -3756,6 +4081,8 @@ public:
 #endif
     show(4, gSet.oledSleep, "ON", "OFF");
     set(note[4], gSet.oledSleep ? "The board's screen goes off after 5 min (not while music plays). PRG wakes it." : "Off: the board's screen stays on (dims after 30 min).");
+    show(5, gSet.cpuGraph, "ON", "OFF");
+    set(note[5], gSet.cpuGraph ? "The last 40 s of CPU use, by the clock. Click it for Task Manager." : "Off: no CPU box by the clock.");
     char b[80];
     snprintf(b, sizeof(b), "Free memory now: %u KB   (switches are remembered)", (unsigned)(ramFree() / 1024));
     set(mem, b);

@@ -2,7 +2,7 @@
 // ====================================================================== Pictures + Music
 // (included from apps.cpp)
 //
-// Pictures: shows JPEG and BMP files dithered to the screen's colours, like a classic Mac.
+// Pictures: shows JPEG, PNG and BMP files dithered to the screen's colours, like a classic Mac.
 // The picture is decoded once into a cache file (one byte per pixel, on the SD card when
 // it's on), and the window draws from that file - so a picture takes no RAM after loading.
 // In the HTML5 edition "Full colour" opens the original in the browser.
@@ -11,6 +11,7 @@
 // TidyOS streams the file from the card and tells the page what to play.
 
 #include "esp32/rom/tjpgd.h"
+#include "png_read.h"
 #include "screen.h"
 #include "fileserver.h"
 
@@ -21,7 +22,7 @@ static std::string pvCache() { return dataPath("view.raw"); }
 static bool isPictureFile(const char * n)
 {
   const char * e = fileExt(n);
-  return !strcmp(e, "jpg") || !strcmp(e, "jpeg") || !strcmp(e, "bmp");
+  return !strcmp(e, "jpg") || !strcmp(e, "jpeg") || !strcmp(e, "bmp") || !strcmp(e, "png");
 }
 static bool isMusicFile(const char * n)
 {
@@ -31,7 +32,7 @@ static bool isMusicFile(const char * n)
 static bool isMidiFile(const char * n) { const char * e = fileExt(n); return !strcmp(e, "mid") || !strcmp(e, "midi"); }
 
 // a random song in dir (not cur); midiOnly: just .mid files. "" if there are none
-static std::string randomSong(const std::string & dir, const std::string & cur, bool midiOnly)
+static std::string randomSong(const std::string & dir, const std::string & cur, bool midiOnly, bool noMidi = false)
 {
   // one pass, keeping just one name (a big MIDI folder can hold thousands: listing them all ran out of memory)
   DIR * dd = opendir(dir.c_str());
@@ -41,7 +42,7 @@ static std::string randomSong(const std::string & dir, const std::string & cur, 
   uint32_t n = 0, scanned = 0, t0 = millis();
   while ((e = readdir(dd)) != nullptr && scanned < 4000 && millis() - t0 < 1500) {
     ++scanned;
-    if (e->d_name[0] == '.' || !isMusicFile(e->d_name) || (midiOnly && !isMidiFile(e->d_name))) continue;
+    if (e->d_name[0] == '.' || !isMusicFile(e->d_name) || (midiOnly && !isMidiFile(e->d_name)) || (noMidi && isMidiFile(e->d_name))) continue;
     if (!any[0]) strlcpy(any, e->d_name, sizeof(any));
     if (cur == e->d_name) continue;
     if (esp_random() % ++n == 0) strlcpy(pick, e->d_name, sizeof(pick));
@@ -85,7 +86,7 @@ struct Ditherer {
   }
   uint8_t px(int x, int y, int r, int g, int b) const {
     static const int8_t B4[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
-    int d = (B4[y & 3][x & 3] - 8) * (n <= 2 ? 16 : 6);
+    int d = (2 * B4[y & 3][x & 3] - 15) * (n <= 2 ? 8 : 3);   // -120..+120 (pure white stays white, black black)
     r += d; g += d; b += d;
     int best = 0; long bd = 1L << 30;
     for (int i = 0; i < n; ++i) {
@@ -96,6 +97,52 @@ struct Ditherer {
     return out[best];
   }
 };
+
+// ---- the picture cache (the shrunk, dithered picture the view paints from): 4 bits a pixel, so half the size it
+// was - it lives on the board's small flash when there's no SD card. Header: width, height (2 x 16 bits), then
+// the 16 palette bytes (RGBA2222); rows of (width + 1) / 2 bytes, two pixels each.
+static uint8_t s_pvMap[256];                          // RGBA2222 byte -> palette index
+static int s_pvBpp = 4;                               // bits a pixel in the cache: 1 (black & white), 2 or 4
+static void pvHeader(FILE * out, int w, int h)
+{
+  Ditherer d;
+  uint8_t pal[16];
+  memset(s_pvMap, 0, sizeof(s_pvMap));
+  for (int i = 0; i < 16; ++i) { pal[i] = i < d.n ? d.out[i] : 0xC0; if (i < d.n) s_pvMap[d.out[i]] = i; }
+  s_pvBpp = d.n <= 2 ? 1 : d.n <= 4 ? 2 : 4;
+  uint16_t hd[3] = { (uint16_t)w, (uint16_t)h, (uint16_t)s_pvBpp };
+  fwrite(hd, 2, 3, out);
+  fwrite(pal, 1, 16, out);
+}
+static const int PV_HEAD = 22;
+static int pvRowBytes(int w, int bpp) { return (w * bpp + 7) / 8; }
+static void pvRows(FILE * out, const uint8_t * px, int w, int rows)
+{
+  static uint8_t b[1024];                             // (static: off the stack)
+  int per = 8 / s_pvBpp, wc = imin(w, (int)sizeof(b) * per), rb = pvRowBytes(w, s_pvBpp);
+  for (int r = 0; r < rows; ++r, px += w) {
+    memset(b, 0, sizeof(b));
+    for (int x = 0; x < wc; ++x) b[x / per] |= s_pvMap[px[x]] << (8 - s_pvBpp - (x % per) * s_pvBpp);
+    fwrite(b, 1, imin(rb, (int)sizeof(b)), out);
+    for (int k = sizeof(b); k < rb; ++k) fputc(0, out);
+  }
+}
+// room for the cache? On the board's flash a nearly full disk gets very slow (it seemed to lock up), so keep
+// a margin. "" or what to say.
+static std::string pvRoom(int w, int h)
+{
+  std::string c = pvCache();
+  if (c.compare(0, strlen(FLASH_MOUNT), FLASH_MOUNT) != 0) return "";
+  int64_t t = 0, u = 0;
+  if (!FileBrowser::getFSInfo(DriveType::SPIFFS, 0, &t, &u)) return "";
+  int bpp = gColors <= 2 ? 1 : gColors <= 4 ? 2 : 4;
+  int64_t need = PV_HEAD + (int64_t)pvRowBytes(w, bpp) * h + 48 * 1024, have = t - u;
+  if (have >= need) return "";
+  char b[200];
+  snprintf(b, sizeof(b), "Not enough room on the board's storage to show this (needs %d KB free, has %d KB). Delete some files, or use an SD card. Save as PNG still works.",
+           (int)(need / 1024), (int)(have / 1024));
+  return b;
+}
 
 // ---- JPEG (tjpgd in the ESP32's ROM)
 struct JpgJob {
@@ -116,7 +163,7 @@ static UINT jpgOut(JDEC * jd, void * bitmap, JRECT * r)
 {
   JpgJob * j = (JpgJob *)jd->device;
   if (j->stripeTop != r->top) {                      // a new row of blocks: write out the last one
-    if (j->stripeTop >= 0) fwrite(j->stripe, 1, (size_t)j->w * j->stripeRows, j->out);
+    if (j->stripeTop >= 0) pvRows(j->out, j->stripe, j->w, j->stripeRows);
     j->stripeTop = r->top;
     j->stripeRows = 0;
     memset(j->stripe, 0xFF, (size_t)j->w * 16);
@@ -133,6 +180,7 @@ static UINT jpgOut(JDEC * jd, void * bitmap, JRECT * r)
 // decodes a picture into the cache file; returns "" or an error message
 static std::string pvDecode(const std::string & path, int & outW, int & outH, int & srcW, int & srcH)
 {
+  remove(pvCache().c_str());                          // (its room counts as free for the new one)
   FILE * f = fopen(path.c_str(), "rb");
   if (!f) return "Can't open that file.";
   std::string err;
@@ -149,21 +197,52 @@ static std::string pvDecode(const std::string & path, int & outW, int & outH, in
       int k = 0;                                   // decode at 1/1, 1/2, 1/4 or 1/8 size to fit
       while (k < 3 && ((int)(jd.width >> k) > PV_W || (int)(jd.height >> k) > PV_H)) ++k;
       j.w = jd.width >> k; j.h = jd.height >> k;  // (still too big at 1/8: the view shows the top-left)
+      err = pvRoom(j.w, j.h);
+      if (err.empty()) {
       j.stripe = (uint8_t *)malloc((size_t)j.w * 16 + 16);
       j.out = fopen(pvCache().c_str(), "wb");
       if (!j.stripe || !j.out) err = !j.stripe ? "Not enough memory to open this picture." : "Can't write the picture cache.";
       else {
-        uint16_t hd[2] = { (uint16_t)j.w, (uint16_t)j.h };
-        fwrite(hd, 2, 2, j.out);
+        pvHeader(j.out, j.w, j.h);
         res = jd_decomp(&jd, jpgOut, k);
-        if (j.stripeTop >= 0) fwrite(j.stripe, 1, (size_t)j.w * j.stripeRows, j.out);
+        if (j.stripeTop >= 0) pvRows(j.out, j.stripe, j.w, j.stripeRows);
         if (res != JDR_OK) err = "That JPEG is damaged.";
         outW = j.w; outH = j.h;
+      }
       }
       if (j.out) fclose(j.out);
       free(j.stripe);
     }
     free(work);
+  } else if (!strcmp(e, "png")) {                   // PNG: row by row, shrunk to fit and dithered like the rest
+    float sc = 1; int W = 0, H = 0, ow = 0, oh = 0, next = 0;
+    uint8_t * line = nullptr; FILE * out = nullptr;
+    std::string roomErr;
+    Ditherer dz;
+    err = pngr::read(f, [&](int w, int hh) {
+      srcW = W = w; srcH = H = hh;
+      sc = fmaxf(1.0f, fmaxf((float)w / PV_W, (float)hh / PV_H));
+      ow = imax(1, (int)(w / sc)); oh = imax(1, (int)(hh / sc));
+      roomErr = pvRoom(ow, oh);
+      if (!roomErr.empty()) return false;
+      line = (uint8_t *)malloc(ow);
+      out = fopen(pvCache().c_str(), "wb");
+      if (!line || !out) return false;
+      pvHeader(out, ow, oh);
+      return true;
+    }, [&](int y, const uint8_t * rgb) {
+      while (next < oh && imin(H - 1, (int)(next * sc)) <= y) {
+        for (int ox = 0; ox < ow; ++ox) { const uint8_t * q = rgb + imin(W - 1, (int)(ox * sc)) * 3; line[ox] = dz.px(ox, next, q[0], q[1], q[2]); }
+        pvRows(out, line, ow, 1);
+        ++next;
+      }
+      if ((y & 15) == 15) vTaskDelay(1);
+    });
+    if (!roomErr.empty()) err = roomErr;
+    else if (err.empty() && (!line || !out)) err = !out && line ? "Can't write the picture cache." : "Not enough memory to open this picture.";
+    outW = ow; outH = oh;
+    if (out) fclose(out);
+    free(line);
   } else {                                           // BMP
     uint8_t h[54];
     if (fread(h, 1, 54, f) != 54 || h[0] != 'B' || h[1] != 'M') err = "That isn't a BMP picture.";
@@ -183,13 +262,14 @@ static std::string pvDecode(const std::string & path, int & outW, int & outH, in
         srcW = w; srcH = hh;
         float sc = fmaxf(1.0f, fmaxf((float)w / PV_W, (float)hh / PV_H));
         int ow = imax(1, (int)(w / sc)), oh = imax(1, (int)(hh / sc));
-        uint8_t * row = (uint8_t *)malloc(rowBytes);
-        uint8_t * line = (uint8_t *)malloc(ow);
-        FILE * out = fopen(pvCache().c_str(), "wb");
-        if (!row || !line || !out) err = "Not enough memory to open this picture.";
+        err = pvRoom(ow, oh);
+        uint8_t * row = err.empty() ? (uint8_t *)malloc(rowBytes) : nullptr;
+        uint8_t * line = err.empty() ? (uint8_t *)malloc(ow) : nullptr;
+        FILE * out = err.empty() ? fopen(pvCache().c_str(), "wb") : nullptr;
+        if (!err.empty()) ;
+        else if (!row || !line || !out) err = !out && row && line ? "Can't write the picture cache." : "Not enough memory to open this picture.";
         else {
-          uint16_t hd[2] = { (uint16_t)ow, (uint16_t)oh };
-          fwrite(hd, 2, 2, out);
+          pvHeader(out, ow, oh);
           Ditherer dz;
           for (int oy = 0; oy < oh; ++oy) {
             int sy = imin(hh - 1, (int)(oy * sc));
@@ -206,7 +286,7 @@ static std::string pvDecode(const std::string & path, int & outW, int & outH, in
               }
               line[ox] = dz.px(ox, oy, r, g, b);
             }
-            fwrite(line, 1, ow, out);
+            pvRows(out, line, ow, 1);
           }
           outW = ow; outH = oh;
         }
@@ -239,31 +319,57 @@ public:
     cv->fillRectangle(clip);
     if (w <= 0 || h <= 0) {
       cv->setPenColor(T.shadow);
-      cv->drawText(&FONT_std_14, cr.X1 + 20, cr.Y1 + 20, "Open a .jpg or .bmp picture.");
+      cv->drawText(&FONT_std_14, cr.X1 + 20, cr.Y1 + 20, "Open a .jpg, .png or .bmp picture.");
       return;
     }
     int dw = imin(w, PV_W), dh = imin(h, PV_H);
     int x0 = cr.X1 + (PV_W - dw) / 2, y0 = cr.Y1 + (PV_H - dh) / 2;
-    FILE * f = fopen(pvCache().c_str(), "rb");
-    if (!f) return;
-    const int RS = 4;                                // rows per strip (w <= 616: ~2.5 KB)
-    uint8_t * strip = (uint8_t *)malloc((size_t)dw * RS);
-    if (!strip) { fclose(f); return; }
+    // from memory when the picture fits there (fast, no flicker), else straight from the cache file
+    FILE * f = mem ? nullptr : fopen(pvCache().c_str(), "rb");
+    if (!mem && !f) return;
+    uint8_t pal[16]; uint16_t hd[3];
+    if (mem) { memcpy(hd, mem, 6); memcpy(pal, mem + 6, 16); }
+    else if (fread(hd, 2, 3, f) != 3 || fread(pal, 1, 16, f) != 16) { fclose(f); return; }
+    int bpp = hd[2] == 1 || hd[2] == 2 ? hd[2] : 4, per = 8 / bpp, mask = (1 << bpp) - 1;
+    int rb = pvRowBytes(w, bpp), db = pvRowBytes(dw, bpp);
+    const int RS = 8;                                // rows per strip
+    uint8_t * strip = (uint8_t *)malloc((size_t)dw * RS + db);
+    if (!strip) { if (f) fclose(f); return; }
+    uint8_t * pk = strip + (size_t)dw * RS;
     int ya = imax(0, clip.Y1 - y0), yb = imin(dh - 1, clip.Y2 - y0);
     for (int y = ya; y <= yb; y += RS) {
       int n = imin(RS, yb - y + 1);
       for (int i = 0; i < n; ++i) {
-        fseek(f, 4 + (long)(y + i) * w, SEEK_SET);
-        if (fread(strip + i * dw, 1, dw, f) != (size_t)dw) memset(strip + i * dw, 0xFF, dw);
+        uint8_t * o = strip + i * dw;
+        const uint8_t * src = pk;
+        if (mem) src = mem + PV_HEAD + (size_t)(y + i) * rb;
+        else { fseek(f, PV_HEAD + (long)(y + i) * rb, SEEK_SET); if (fread(pk, 1, db, f) != (size_t)db) { memset(o, 0xFF, dw); continue; } }
+        for (int x = 0; x < dw; ++x) o[x] = pal[(src[x / per] >> (8 - bpp - (x % per) * bpp)) & mask];
       }
       Bitmap bm(dw, n, strip, PixelFormat::RGBA2222);
       cv->drawBitmap(x0, y0 + y, &bm);
       cv->waitCompletion();
     }
     free(strip);
+    if (f) fclose(f);
+  }
+  // keep the cache in memory when it's small (a black and white 480 x 320 picture is 19 KB) and there's room
+  uint8_t * mem = nullptr;
+  void dropMem() { free(mem); mem = nullptr; }
+  void loadMem() {
+    dropMem();
+    long sz = fileSize(pvCache().c_str());
+    if (sz <= 0 || sz > 40 * 1024 || ramFree() < (size_t)sz + 40 * 1024) return;
+    FILE * f = fopen(pvCache().c_str(), "rb");
+    if (!f) return;
+    mem = (uint8_t *)malloc(sz);
+    if (mem && fread(mem, 1, sz, f) != (size_t)sz) dropMem();
     fclose(f);
   }
+  ~PictureView() { dropMem(); }
 };
+
+std::string bmpToPNG(const char * src, const char * dst);   // shot.cpp
 
 #if TIDY_PICTURES
 class PicturesApp : public AppFrame {
@@ -287,6 +393,7 @@ public:
       screenMedia("i " + fileServerMediaPath(path));
     });
 #endif
+    b("Save as PNG", 96, [this]() { savePNG(); });
     info = label("", x + 6, cy + 4, cx + 610 - x - 6, 16);
     info->labelStyle().textFont = &FONT_std_12;
     view = new PictureView(this, Point(cx, cy + 30));
@@ -295,15 +402,53 @@ public:
   void load(const std::string & p) {
     info->setText("Opening..."); info->repaint();
     int w = 0, h = 0, sw = 0, sh = 0;
+    view->dropMem();                                 // (its memory helps the decoding)
     std::string err = pvDecode(p, w, h, sw, sh);
-    if (!err.empty()) { view->w = view->h = 0; view->repaint(); info->setText(err.c_str()); info->repaint(); return; }
-    path = p;
+    path = p;                                        // (even when it can't be shown: Save as PNG still works on it)
+    if (!err.empty()) {
+      view->w = view->h = 0; view->repaint();
+      info->setText(err.size() > 60 ? (baseName(p).substr(0, 30) + ": can't show it - see the message").c_str() : err.c_str()); info->repaint();
+      if (err.size() > 60) gApp->messageBox("Pictures", err.c_str(), "OK", nullptr, nullptr, uiMessageBoxIcon::Info);
+      setTitle(("Pictures - " + baseName(p)).c_str());
+      return;
+    }
     view->w = w; view->h = h;
+    view->loadMem();
     view->repaint();
     char b[120];
     snprintf(b, sizeof(b), "%.50s   %d x %d%s", baseName(p).c_str(), sw, sh, (w < sw) ? "  (shrunk to fit)" : "");
     info->setText(b); info->repaint();
     setTitle(("Pictures - " + baseName(p)).c_str());
+  }
+
+  // a .bmp saved again as a .png next to it: usually a fraction of the size (TidyOS pictures: about a tenth)
+  void savePNG() {
+    if (path.empty()) { info->setText("Open a .bmp picture first."); info->repaint(); return; }
+    std::string ext = path.size() > 4 ? path.substr(path.size() - 4) : "";
+    for (auto & c : ext) c = tolower(c);
+    if (ext != ".bmp") { info->setText(ext == ".png" ? "This one is already a PNG." : "Save as PNG works on .bmp pictures."); info->repaint(); return; }
+    std::string dst = fitFlashName(path.substr(0, path.size() - 4) + ".png");
+    if (fileSize(dst.c_str()) >= 0 &&
+        gApp->messageBox("Save as PNG", (baseName(dst) + " is already there. Replace it?").c_str(), "Replace", "Cancel", nullptr, uiMessageBoxIcon::Question) != uiMessageBoxResult::Button1) return;
+    info->setText("Saving as PNG..."); info->repaint();
+    view->dropMem(); view->w = view->h = 0; view->repaint();
+    remove(pvCache().c_str());                       // the picture cache's room on the flash goes to the PNG
+    std::string err = bmpToPNG(path.c_str(), dst.c_str());
+    if (!err.empty()) { info->setText(err.c_str()); info->repaint(); return; }
+    long a = fileSize(path.c_str()), b = fileSize(dst.c_str());
+    char m[200];
+    if (b >= a) {
+      snprintf(m, sizeof(m), "%s is %ld KB - no smaller than the BMP (%ld KB): photos don't shrink much. Keep both?", baseName(dst).c_str(), (b + 1023) / 1024, (a + 1023) / 1024);
+      if (gApp->messageBox("Save as PNG", m, "Keep both", "Remove PNG", nullptr, uiMessageBoxIcon::Info) != uiMessageBoxResult::Button1) { remove(dst.c_str()); info->setText("PNG removed - kept the BMP."); info->repaint(); return; }
+      load(dst);
+      return;
+    }
+    snprintf(m, sizeof(m), "Saved %s: %ld KB instead of %ld KB. Delete the old BMP to free the space?", baseName(dst).c_str(), (b + 1023) / 1024, (a + 1023) / 1024);
+    bool del = gApp->messageBox("Save as PNG", m, "Delete BMP", "Keep it", nullptr, uiMessageBoxIcon::Question) == uiMessageBoxResult::Button1;
+    if (del) remove(path.c_str());
+    load(dst);
+    snprintf(m, sizeof(m), "Saved as PNG: %ld KB (was %ld KB)%s", (b + 1023) / 1024, (a + 1023) / 1024, del ? ", BMP deleted" : "");
+    info->setText(m); info->repaint();
   }
 
   // previous / next picture in the same folder
@@ -355,6 +500,8 @@ void openPictures(const char * file)
 
 static bool s_musicShuffle = false;
 
+static float s_qVol = 0.8f;          // the music volume, shared by the Music window and the music buttons
+
 class MusicApp : public AppFrame {
 public:
   static AppFrame * inst;
@@ -362,9 +509,11 @@ public:
   uiLabel * now, * timeLbl;
   uiButton * playBtn;
   std::string playing;          // full path ("" = nothing)
-  float vol = 0.8f;
+  float vol = s_qVol;
   bool paused = false;
   int lastState = -1;
+  uint32_t startAt = 0, stuckSince = 0;   // when this song was asked for; since when it hasn't moved
+  int lastPos = -1, tries = 0;
 
   uiButton * tabMp3, * tabMidi;
   uiProgressBar * volBar;
@@ -421,13 +570,15 @@ public:
 
   void play(const std::string & p) {
     if (!netReachable()) { gApp->messageBox("Music", "Music plays over Wi-Fi: join your home Wi-Fi in Settings, or use the TidyOS hotspot.", "OK", nullptr, nullptr, uiMessageBoxIcon::Info); return; }
+    if (!ramForMedia()) { gApp->messageBox("Music", "Not enough memory to play music. Close an app (a game, say) and try again.", "OK", nullptr, nullptr, uiMessageBoxIcon::Warning); return; }
     fileServerMediaReady();
     playing = p; paused = false;
     lastState = 2;           // ignore "ended" until the browser has started this song (its last report may be the old song's)
+    startAt = millis(); stuckSince = 0; lastPos = -1;
     char v[24]; snprintf(v, sizeof(v), "v %.2f", vol);
     screenMedia(v);
     screenMedia((isMidiFile(p.c_str()) ? "m " : "a ") + fileServerMediaPath(p));
-    now->setText(("Playing: " + baseName(p)).c_str()); now->repaint();
+    now->setText(("Playing: " + toLatin1(baseName(p).c_str())).c_str()); now->repaint();
     playBtn->setText("Pause"); playBtn->repaint();
     list->selectName(dirOf(p) == list->dir ? baseName(p) : std::string());   // the list follows Next / Prev / the next song
   }
@@ -452,6 +603,7 @@ public:
   }
   void setVol(float v) {
     vol = fmaxf(0, fminf(1, v));
+    s_qVol = vol;
     volBar->setPercentage((int)(vol * 100 + 0.5f));
     char b[24]; snprintf(b, sizeof(b), "v %.2f", vol);
     screenMedia(b);
@@ -490,7 +642,24 @@ public:
     if (!screenViewer()) snprintf(b, sizeof(b), "The browser isn't connected - music stops with it.");
     else snprintf(b, sizeof(b), "%d:%02d / %d:%02d   volume %d%%", pos / 60, pos % 60, dur / 60, dur % 60, (int)(vol * 100 + 0.5f));
     timeLbl->setText(b); timeLbl->repaint();
-    if (st == 2 && lastState != 2) skip(1);       // song ended: next one
+    if (st == 2 && lastState != 2) {             // song ended: next one
+      Serial.printf("[TidyOS] song ended: %s - next\n", baseName(playing).c_str());
+      tries = 0; skip(1); lastState = 2; return;
+    }
+    // a song that never starts (the browser couldn't load it) or stops moving part way (the download broke off):
+    // on to the next one instead of sitting silent, up to 3 in a row
+    bool stuck = false;
+    if (!paused && st == 2 && lastState == 2 && millis() - startAt > 10000) stuck = true;        // never started
+    if (!paused && st == 1) {                     // (paused from the phone's controls reports 0: not stuck)
+      if (pos != lastPos || !stuckSince) { lastPos = pos; stuckSince = millis(); }
+      else if (millis() - stuckSince > 15000) stuck = true;                          // stopped moving
+    } else stuckSince = 0;
+    if (st == 1 && pos > 2) tries = 0;
+    if (stuck) {
+      Serial.printf("[TidyOS] song stuck (state %d at %d s): %s - trying the next\n", st, pos, baseName(playing).c_str());
+      if (++tries > 3) { Serial.println("[TidyOS] music stopped: 3 songs in a row wouldn't play"); stop(); tries = 0; return; }
+      skip(1); lastState = 2; return;
+    }
     lastState = st;
   }
   void onClosing() override {
@@ -513,21 +682,26 @@ void openMusic()
 // ---- music while you play a game (Sammy's Play music / Pause buttons). Uses the Music window when it's open.
 static std::string s_qPlaying;
 static bool s_qPaused = false;
+static bool s_qMidiBtn = false;          // which button started it (MP3 can fall back to a MIDI song): that button pauses it
 static int  s_qLast = 2;
 static int  s_qEpoch = -1;          // the browser page that was told to play it
 static uint32_t s_qAt = 0;          // when it was asked for
 static int  s_qRetry = 0;
 
-static float s_qVol = 0.8f;
-static void quickPlayFile(const std::string & p)
+static const char * NO_ROOM = "Not enough memory for music - close an app.";
+void musicQuickStop();
+static uint32_t s_qStartAt = 0;      // when the current song was asked for
+static int s_qTries = 0;             // songs in a row that never started
+static bool quickPlayFile(const std::string & p)
 {
   fileServerMediaReady();          // (the first song used to be asked for before the server was listening: no music until Next)
   if (p != s_qPlaying) s_qRetry = 0;
-  s_qPlaying = p; s_qPaused = false; s_qLast = 2; s_qEpoch = screenMediaEpoch(); s_qAt = millis();
+  s_qPlaying = p; s_qPaused = false; s_qLast = 2; s_qEpoch = screenMediaEpoch(); s_qAt = millis(); s_qStartAt = millis();
   Serial.printf("[music] game music: %s\n", p.c_str());
   char v[24]; snprintf(v, sizeof(v), "v %.2f", s_qVol);
   screenMedia(v);
   screenMedia((isMidiFile(p.c_str()) ? "m " : "a ") + fileServerMediaPath(p));
+  return true;
 }
 
 // returns a line for the game's info bar
@@ -544,7 +718,8 @@ std::string musicQuickPlay()
   if (!s_qPlaying.empty()) return "Music: " + baseName(s_qPlaying);
   std::string p = randomSong(mediaFolder(true), "", true);          // Sammy plays the MIDI folder, shuffled
   if (p.empty()) return "No .mid files in the MIDI folder on the card.";
-  quickPlayFile(p);
+  s_qMidiBtn = true;
+  if (!quickPlayFile(p)) return NO_ROOM;
   return "Music: " + baseName(p);
 }
 
@@ -576,7 +751,8 @@ std::string musicQuickToggle(bool midi)
   if (p.empty()) p = randomSong(mediaFolder(midi), "", midi);
   if (p.empty() && !midi && gSDMounted) p = randomSong(SD_MOUNT "/Opus", "", false);
   if (p.empty()) return midi ? "No .mid files in the MIDI folder on the card." : "No music in the Music folder on the card.";
-  quickPlayFile(p);
+  s_qMidiBtn = midi;
+  if (!quickPlayFile(p)) return NO_ROOM;
   return "Music: " + baseName(p);
 }
 
@@ -584,9 +760,10 @@ std::string musicQuickNext()
 {
   if (MusicApp::inst) { auto m = (MusicApp *)MusicApp::inst; m->skip(1); return m->playing.empty() ? "" : "Music: " + baseName(m->playing); }
   if (s_qPlaying.empty()) return "Press MP3 or MIDI first.";
-  std::string n = randomSong(dirOf(s_qPlaying), baseName(s_qPlaying), isMidiFile(s_qPlaying.c_str()));
+  bool m = isMidiFile(s_qPlaying.c_str());
+  std::string n = randomSong(dirOf(s_qPlaying), baseName(s_qPlaying), m, !m);
   if (n.empty()) return "No other songs there.";
-  quickPlayFile(n);
+  if (!quickPlayFile(n)) return NO_ROOM;
   return "Music: " + baseName(n);
 }
 
@@ -625,6 +802,28 @@ void musicQuickTick()             // once a second: on to the next song when one
   if (st != 1 && st != 2 && millis() - s_qAt > 5000 && s_qRetry < 2) { ++s_qRetry; Serial.println("[music] not playing yet - asking the browser again"); quickPlayFile(s_qPlaying); return; }
   if (st == 1) s_qRetry = 0;
   if (st == 2 && s_qLast != 2) { std::string n = randomSong(dirOf(s_qPlaying), baseName(s_qPlaying), isMidiFile(s_qPlaying.c_str())); if (!n.empty()) quickPlayFile(n); return; }   // (it looked for MIDI only, so Opus/MP3 stopped after one song)
+  bool m = isMidiFile(s_qPlaying.c_str());
+  // asked for a song 10 s ago and the browser still says "ended": it couldn't load it (the page reports a
+  // failed download as ended) - try another, up to 3, instead of waiting for ever
+  if (st == 2 && s_qLast == 2 && millis() - s_qStartAt > 10000) {
+    Serial.printf("[TidyOS] song didn't start: %s (free RAM %uK)\n", baseName(s_qPlaying).c_str(), (unsigned)(ramFree() / 1024));
+    if (++s_qTries > 3) { Serial.println("[TidyOS] music stopped: 3 songs in a row didn't start"); musicQuickStop(); s_qTries = 0; return; }
+    std::string n = randomSong(dirOf(s_qPlaying), baseName(s_qPlaying), m, !m);
+    if (!n.empty()) quickPlayFile(n);
+    return;
+  }
+  static int lastPos = -1; static uint32_t stuckSince = 0;          // playing but not moving for 15 s: next song
+  if (st == 1) {
+    if (pos != lastPos || !stuckSince) { lastPos = pos; stuckSince = millis(); }
+    else if (millis() - stuckSince > 15000 && millis() - s_qStartAt > 15000) {
+      Serial.printf("[TidyOS] song stuck at %d s: %s - next\n", pos, baseName(s_qPlaying).c_str());
+      stuckSince = 0;
+      std::string n = randomSong(dirOf(s_qPlaying), baseName(s_qPlaying), m, !m);
+      if (!n.empty()) quickPlayFile(n);
+      return;
+    }
+  } else stuckSince = 0;
+  if (st == 1 && pos > 2) s_qTries = 0;
   s_qLast = st;
 }
 

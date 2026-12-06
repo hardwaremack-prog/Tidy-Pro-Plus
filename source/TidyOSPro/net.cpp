@@ -80,6 +80,31 @@ void netForget(const std::string & ssid)
   }
 }
 
+static bool s_resumeMsgs = false;
+// Why joining fails, from the Wi-Fi driver (logged, and shown in Settings). Joining from the hotspot
+// gives up after 45 s: while it keeps trying, the radio keeps leaving the hotspot's channel to look
+// and the hotspot drops whoever is on it.
+static volatile int s_failReason = 0;
+static uint32_t s_joinAt = 0;           // a join started from the hotspot (0 = none)
+static bool s_gaveUp = false;
+static const char * reasonText(int r)
+{
+  switch (r) {
+    case 15: case 204: return "Wrong password?";
+    case 2: case 202: return "Router was slow to answer - retrying";
+    case 201: return "Not found (2.4 GHz only)";
+    case 200: return "Signal lost - too far?";
+    case 203: return "Router refused it";
+    case 0:   return "";
+    default:  return "Couldn't join";
+  }
+}
+std::string netJoinProblem()
+{
+  if (WiFi.status() == WL_CONNECTED || !s_failReason) return "";
+  return std::string(s_gaveUp ? "Gave up: " : "") + reasonText(s_failReason);
+}    // messages were paused to join from the hotspot: back on once settled
+
 void netBegin()
 {
   netsLoad();
@@ -91,6 +116,26 @@ void netBegin()
 #ifdef TIDYOS_HTML5
   WiFi.setSleep(false);       // power saving makes the hotspot drop joins (and the browser view laggy)
 #endif
+  WiFi.onEvent([](arduino_event_id_t e, arduino_event_info_t info) {
+    static int lastR = -1;
+    static uint32_t lastAt = 0;
+    if (e == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+      int r = info.wifi_sta_disconnected.reason;
+      s_failReason = r;
+      if (r != lastR || millis() - lastAt > 10000) {          // (it retries every few seconds: don't flood the log)
+        Serial.printf("[TidyOS] Wi-Fi \"%.32s\": not joined - reason %d (%s), free RAM %uK\n",
+                      (const char *)info.wifi_sta_disconnected.ssid, r, reasonText(r), (unsigned)(ESP.getFreeHeap() / 1024));
+        lastR = r; lastAt = millis();
+      }
+    } else if (e == ARDUINO_EVENT_WIFI_STA_GOT_IP) {
+      s_failReason = 0; lastR = -1;
+      Serial.printf("[TidyOS] Wi-Fi joined, address %s\n", IPAddress(info.got_ip.ip_info.ip.addr).toString().c_str());
+    }
+  });
+  if (gSet.ssid.length() && gSet.hotspot)
+    Serial.printf("[TidyOS] \"Run TidyOS Hotspot\" is on (Settings): not joining \"%s\" - hotspot only\n", gSet.ssid.c_str());
+  else if (gSet.ssid.length()) Serial.printf("[TidyOS] joining saved Wi-Fi \"%s\"\n", gSet.ssid.c_str());
+  else Serial.println("[TidyOS] no Wi-Fi saved yet - the hotspot opens");
   if (gSet.ssid.length() && !gSet.hotspot)          // (hotspot mode: TidyOS's own network only)
     WiFi.begin(gSet.ssid.c_str(), gSet.pass.c_str());
   netApplyClock();
@@ -100,9 +145,19 @@ void netConnect(const char * ssid, const char * pass)
 {
   gSet.ssid = ssid;
   gSet.pass = pass;
+  // joining a Wi-Fi means you want it: "Run TidyOS Hotspot" goes off. (Left on, it's saved, and every restart
+  // went straight to hotspot-only mode without trying the home Wi-Fi - it looked like the Wi-Fi was forgotten.)
+  if (gSet.hotspot) { gSet.hotspot = false; Serial.println("[TidyOS] hotspot-only mode off (joining Wi-Fi)"); }
   settingsSave();
   netsRemember(ssid, pass);
   s_tryIdx = 0; s_tryAt = millis();
+  s_failReason = 0; s_gaveUp = false; s_joinAt = 0;
+  if (screenApOn() && WiFi.status() != WL_CONNECTED) {
+    bool was = ramFreeForJoin();
+    if (was || (msgPaused() && msgWanted())) s_resumeMsgs = true;   // (opening Settings may have paused them already)
+    s_joinAt = millis();
+  }
+  WiFi.setAutoReconnect(true);
   WiFi.disconnect();
   delay(50);
   WiFi.begin(ssid, pass);
@@ -212,7 +267,29 @@ void netTick()
   static uint32_t lastTry = 0;
   bool now = WiFi.status() == WL_CONNECTED;
   // not connected: every 20 s try the next saved network (home, work, phone...)
-  if (now) s_tryAt = millis();
+  static uint32_t retryAt = 0;
+  static int retries = 0;
+  if (now) { s_tryAt = millis(); s_joinAt = 0; retries = 0; }
+  else if (s_nets.size() <= 1 && gSet.ssid.length() && !gSet.hotspot && !s_gaveUp && s_failReason &&
+           millis() - retryAt > (screenApOn() && WiFi.softAPgetStationNum() > 0 ? 120000u : (uint32_t)std::min(60000, 10000 << std::min(retries, 3)))) {
+    // The Wi-Fi library gives up for good on some refusals (202 "wrong password" among them) - and routers
+    // refuse the first tries after a power-up now and then (3.0.1 log: 203, 202, then never again).
+    // Keep trying: 10 s, 20 s, 40 s, then every minute; every 2 minutes while someone's on the hotspot
+    // (each try sends the radio looking for the router, which drops them for a moment).
+    retryAt = millis(); ++retries;
+    Serial.printf("[TidyOS] Wi-Fi \"%s\": trying again (last time: %s)\n", gSet.ssid.c_str(), reasonText(s_failReason));
+    WiFi.setAutoReconnect(true);
+    WiFi.disconnect(false);
+    delay(20);
+    WiFi.begin(gSet.ssid.c_str(), gSet.pass.c_str());
+  }
+  else if (s_joinAt && screenApOn() && millis() - s_joinAt > 45000) {
+    // joining from the hotspot isn't working: stop, so the hotspot is steady again (Connect tries again)
+    s_joinAt = 0; s_gaveUp = true;
+    WiFi.setAutoReconnect(false);
+    WiFi.disconnect(false);
+    Serial.printf("[TidyOS] Wi-Fi \"%s\": gave up after 45 s (%s) - the hotspot stays on\n", gSet.ssid.c_str(), reasonText(s_failReason));
+  }
   else if (s_nets.size() > 1 && !gSet.hotspot && !screenStaPaused() && millis() - s_tryAt > 20000) {
     s_tryIdx = (s_tryIdx + 1) % s_nets.size();
     s_tryAt = millis();
@@ -233,6 +310,7 @@ void netTick()
         break;
       }
     } netFixDns(); netApplyClock(); lastTry = millis(); if (msgWanted()) msgBegin(); }
+  else if (now && s_resumeMsgs && !screenApOn()) { s_resumeMsgs = false; msgResume(); }   // the hotspot's memory is back
   else if (now && !netClockSet() && millis() - lastTry > 30000) { netFixDns(); netApplyClock(); lastTry = millis(); }
   // on the hotspot (at work, in the car) with Wi-Fi set up before: Messages and the Coms mesh start anyway
   if (!now && screenApOn() && gSet.ssid.length() && msgWanted() && !msgStarted()) msgBegin();

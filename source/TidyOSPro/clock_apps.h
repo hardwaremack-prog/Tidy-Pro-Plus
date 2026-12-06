@@ -2,70 +2,157 @@
 // ====================================================================== Screenshot and Clock (alarm + stopwatch)
 // (included at the end of apps.cpp)
 
-bool screenSaveBMP(const char * path);
+bool screenSavePNG(const char * path, int x, int y, int w, int h);
 
+// Pictures on the SD card, or the internal flash's Pictures folder (no card, or "Save to: flash")
+static bool shotToFlash() { return !gSDMounted || gSet.shotFlash; }
 static std::string shotFolder()
 {
-  if (gSDMounted) {
+  if (!shotToFlash()) {
     std::string d = SD_MOUNT "/Pictures";
     mkdir(d.c_str(), 0777);
     DIR * t = opendir(d.c_str());
     if (t) { closedir(t); return d; }
   }
-  return documentsDir();
+  return gFlashMounted ? flashFolder("Pictures") : documentsDir();
 }
 
-// saves the screen now; returns the file's path, or "" if it couldn't be written
-static std::string takeScreenshot()
+// saves the screen (or the area r) now as a .png; returns the file's path, or "" if it couldn't be written.
+// Short names: the internal flash allows 31 characters, folder included.
+static std::string takeScreenshot(Rect r = Rect(0, 0, SCREEN_W - 1, SCREEN_H - 1))
 {
-  char name[48];
+  char name[40];
   time_t now = time(nullptr); struct tm t; localtime_r(&now, &t);
-  if (t.tm_year > 100) snprintf(name, sizeof(name), "screenshot-%04d-%02d-%02d-%02d%02d%02d.bmp", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec);
-  else snprintf(name, sizeof(name), "screenshot-%lu.bmp", (unsigned long)(millis() / 1000));
+  if (t.tm_year > 100) snprintf(name, sizeof(name), "shot-%02d%02d-%02d%02d%02d.png", t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec);
+  else snprintf(name, sizeof(name), "shot-%lu.png", (unsigned long)(millis() / 1000));
   std::string p = joinPath(shotFolder().c_str(), name);
-  return screenSaveBMP(p.c_str()) ? p : "";
+  return screenSavePNG(p.c_str(), r.X1, r.Y1, r.width(), r.height()) ? p : "";
 }
+static std::string shotSaid(const std::string & p)
+{
+  if (p.empty()) return shotToFlash() ? "Couldn't save it - the internal flash may be full (Files can make room)." : "Couldn't save it - is the SD card in?";
+  struct stat st; long kb = stat(p.c_str(), &st) == 0 ? (st.st_size + 1023) / 1024 : 0;
+  char b[120]; snprintf(b, sizeof(b), "Saved %s (%ld KB) in %s.", baseName(p).c_str(), kb, shotToFlash() ? "the flash's Pictures" : "Pictures on the card");
+  return b;
+}
+
+// Drag a box over the screen to pick an area (Esc or a right-click cancels). Draws nothing of its own:
+// the screen shows through, with an outline that follows the mouse.
+class ShotArea : public uiControl {
+public:
+  std::function<void(Rect)> done;          // an empty Rect = cancelled
+  Point a, b; bool drag = false, drawn = false;
+  ShotArea() : uiControl(gApp->rootWindow(), Point(0, 0), Size(SCREEN_W, SCREEN_H), true, 0) {
+    windowStyle().borderSize = 0;
+    windowProps().focusable = true;
+  }
+  Rect box() const { return Rect(imin(a.X, b.X), imin(a.Y, b.Y), imax(a.X, b.X), imax(a.Y, b.Y)); }
+  void outline() {                         // drawn inverted: drawing it again takes it away
+    auto cv = canvas();
+    cv->setOrigin(0, 0);
+    cv->setClippingRect(Rect(0, 0, SCREEN_W - 1, SCREEN_H - 1));
+    PaintOptions po; po.NOT = 1;
+    cv->setPaintOptions(po);
+    Rect r = box();
+    cv->drawRectangle(r.X1, r.Y1, r.X2, r.Y2);
+    cv->resetPaintOptions();
+    cv->waitCompletion();
+    drawn = !drawn;
+  }
+  void finish(Rect r) {
+    if (drawn) outline();
+    auto cb = done;
+    app()->destroyWindow(this);
+    if (cb) cb(r);
+  }
+  void processEvent(uiEvent * e) override {
+    switch (e->id) {
+      case UIEVT_PAINT: return;            // (see-through)
+      case UIEVT_MOUSEBUTTONDOWN:
+        if (e->params.mouse.changedButton == 2) { finish(Rect(0, 0, -1, -1)); return; }
+        a = b = Point(e->params.mouse.status.X, e->params.mouse.status.Y); drag = true;
+        outline();
+        return;
+      case UIEVT_MOUSEMOVE:
+        if (!drag) return;
+        if (drawn) outline();
+        b = Point(imax(0, imin(SCREEN_W - 1, (int)e->params.mouse.status.X)), imax(0, imin(SCREEN_H - 1, (int)e->params.mouse.status.Y)));
+        outline();
+        return;
+      case UIEVT_MOUSEBUTTONUP:
+        if (!drag) return;
+        drag = false;
+        { Rect r = box(); finish(r.width() >= 4 && r.height() >= 4 ? r : Rect(0, 0, -1, -1)); }
+        return;
+      case UIEVT_KEYDOWN:
+        if (e->params.key.VK == VK_ESCAPE) { finish(Rect(0, 0, -1, -1)); return; }
+        break;
+      default: break;
+    }
+    uiControl::processEvent(e);
+  }
+};
 
 class ShotApp : public AppFrame {
 public:
   static AppFrame * inst;
   uiLabel * status;
-  uiButton * delayBtn;
+  uiButton * delayBtn, * whereBtn;
   int delay = 0;                 // seconds before taking it
   int countdown = -1;
+  bool area = false;
   std::string last;
 
-  ShotApp() : AppFrame("Screenshot", nextPos(360, 200), Size(360, 200), &inst) {
-    label("Saves the whole screen as a picture in Pictures.", cx, cy, 340, 18)->labelStyle().textFont = &FONT_std_12;
-    button("Take screenshot", cx, cy + 26, 150, 30)->onClick = [this]() { start(); };
-    delayBtn = button("Delay: none", cx + 158, cy + 26, 110, 30);
+  ShotApp() : AppFrame("Screenshot", nextPos(380, 230), Size(380, 230), &inst) {
+    label("Saves the screen, or an area of it, as a .png picture.", cx, cy, 360, 18)->labelStyle().textFont = &FONT_std_12;
+    button("Whole screen", cx, cy + 26, 116, 30)->onClick = [this]() { area = false; start(); };
+    button("Area", cx + 122, cy + 26, 70, 30)->onClick = [this]() { area = true; start(); };
+    delayBtn = button("Delay: none", cx + 198, cy + 26, 110, 30);
     delayBtn->onClick = [this]() {
       delay = delay == 0 ? 3 : delay == 3 ? 5 : delay == 5 ? 10 : 0;
       char b[24]; snprintf(b, sizeof(b), delay ? "Delay: %d s" : "Delay: none", delay);
       delayBtn->setText(b); delayBtn->repaint();
     };
-    button("Open it", cx, cy + 64, 90, 26)->onClick = [this]() { if (!last.empty()) openPictures(last.c_str()); };
-    button("Pictures folder", cx + 96, cy + 64, 130, 26)->onClick = [this]() { openFilesAt(shotFolder().c_str()); };
-    status = label("Tip: the Print Screen key takes one any time.", cx, cy + 100, 340, 36);
+    whereBtn = button("", cx, cy + 64, 200, 26);
+    whereBtn->onClick = [this]() {
+      if (!gSDMounted) { say("No SD card: pictures go to the internal flash."); return; }
+      gSet.shotFlash = !gSet.shotFlash; settingsSave(); showWhere();
+    };
+    showWhere();
+    button("Open it", cx, cy + 96, 90, 26)->onClick = [this]() { if (!last.empty()) openPictures(last.c_str()); };
+    button("Pictures folder", cx + 96, cy + 96, 130, 26)->onClick = [this]() { openFilesAt(shotFolder().c_str()); };
+    status = label("Tip: the Print Screen key saves the whole screen any time.", cx, cy + 130, 360, 36);
     status->labelStyle().textFont = &FONT_std_12;
     onTimer = [this](uiTimerHandle) { tick(); };
   }
+  void showWhere() { whereBtn->setText(shotToFlash() ? "Save to: internal flash" : "Save to: SD card"); whereBtn->repaint(); }
+  void say(const std::string & t) { status->setText(t.c_str()); status->repaint(); }
   void start() {
     if (countdown >= 0) return;
     countdown = delay * 2 + 2;                        // half-second steps; this window hides first
     gApp->showWindow(this, false);
     startTimer(500);
   }
+  void back(const std::string & msg) {
+    gApp->showWindow(this, true);
+    bringToFront(this);
+    showWhere();
+    say(msg);
+  }
   void tick() {
     if (countdown < 0) return;
     if (--countdown > 0) return;
     if (m_timer) { gApp->killTimer(m_timer); m_timer = nullptr; }
     countdown = -1;
-    last = takeScreenshot();
-    gApp->showWindow(this, true);
-    bringToFront(this);
-    status->setText(last.empty() ? "Couldn't save it - is the SD card in?" : ("Saved " + baseName(last)).c_str());
-    status->repaint();
+    if (!area) { last = takeScreenshot(); back(shotSaid(last)); return; }
+    auto sel = new ShotArea();                        // drag a box (Esc cancels)
+    sel->done = [this](Rect r) {
+      if (r.X2 < r.X1) { back("Area cancelled."); return; }
+      last = takeScreenshot(r);
+      back(shotSaid(last));
+    };
+    gApp->setActiveWindow(sel);
+    gApp->setFocusedWindow(sel);
   }
 };
 AppFrame * ShotApp::inst = nullptr;
@@ -83,8 +170,7 @@ static void shotKeyCheck()
   if (!gShotReq) return;
   gShotReq = false;
   std::string p = takeScreenshot();
-  gApp->messageBox("Screenshot", p.empty() ? "Couldn't save the screenshot - is the SD card in?" : ("Saved " + baseName(p) + " in Pictures.").c_str(),
-                   "OK", nullptr, nullptr, p.empty() ? uiMessageBoxIcon::Error : uiMessageBoxIcon::Info);
+  gApp->messageBox("Screenshot", shotSaid(p).c_str(), "OK", nullptr, nullptr, p.empty() ? uiMessageBoxIcon::Error : uiMessageBoxIcon::Info);
 }
 
 // ---------------------------------------------------------------------- alarm (rings even with the Clock closed)

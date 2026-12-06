@@ -53,5 +53,8 @@ int         comsUnread();
 void        comsMarkRead();
 void        coms900Set(bool on);              // the 900 MHz LoRa side of the mesh (Heltec V4)
 std::string coms900Status();
+bool        msgPause();                         // Optimize: stop messaging + mesh to free memory (true if it was on)
+bool        msgPaused();
+void        msgResume();                        // start again after msgPause
 bool        msgStarted();                       // false until msgBegin (HTML5: until on home Wi-Fi)
 void        comsCounts(int & sent, int & heard);   // ESP-NOW frames since start

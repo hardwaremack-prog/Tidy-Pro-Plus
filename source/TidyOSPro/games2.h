@@ -73,6 +73,38 @@ public:
     startTimer(40);
     report(); repaint();
   }
+  // Save game / Load game (the buttons over the board): everything, map included, in one small file
+  struct SaveHead { uint32_t magic; int pr, pc, cash, fuel, maxFuel, hull, maxHull, maxCargo, power, cool, deepest, cargo[9], lv[5]; };
+  static std::string savePath() { return dataPath("drill.sav"); }
+  bool saveGame() {
+    std::string p = savePath();
+    FILE * f = fopen(p.c_str(), "wb");
+    if (!f) return false;
+    SaveHead h = { 0x4C524431, pr, pc, cash, fuel, maxFuel, hull, maxHull, maxCargo, power, cool, deepest };
+    memcpy(h.cargo, cargo, sizeof(cargo)); memcpy(h.lv, lv, sizeof(lv));
+    bool ok = fwrite(&h, sizeof(h), 1, f) == 1 && fwrite(type, sizeof(type), 1, f) == 1 && fwrite(hp, sizeof(hp), 1, f) == 1;
+    ok = (fclose(f) == 0) && ok;
+    if (!ok) remove(p.c_str());
+    return ok;
+  }
+  bool loadGame() {
+    FILE * f = fopen(savePath().c_str(), "rb");
+    if (!f) return false;
+    SaveHead h;
+    static uint8_t t2[ROWS][COLS];                // (read into spare room first: a bad file leaves the game as it was)
+    bool ok = fread(&h, sizeof(h), 1, f) == 1 && h.magic == 0x4C524431 && fread(t2, sizeof(t2), 1, f) == 1;
+    if (ok) { memcpy(type, t2, sizeof(type)); ok = fread(hp, sizeof(hp), 1, f) == 1; }
+    fclose(f);
+    if (!ok) { newGame(); return false; }
+    pr = h.pr; pc = h.pc; cash = h.cash; fuel = h.fuel; maxFuel = h.maxFuel; hull = h.hull; maxHull = h.maxHull;
+    maxCargo = h.maxCargo; power = h.power; cool = h.cool; deepest = h.deepest;
+    memcpy(cargo, h.cargo, sizeof(cargo)); memcpy(lv, h.lv, sizeof(lv));
+    held = 0;
+    say("Saved game loaded.");
+    report(); repaint();
+    return true;
+  }
+  static bool haveSave() { return fileSize(savePath().c_str()) > 0; }
   int cargoUsed() { int n = 0; for (int i = 0; i < 9; ++i) n += cargo[i]; return n; }
   int cost(int i) { return (int)roundf(ups()[i].base * powf(ups()[i].mult, lv[i])); }
   void report() {

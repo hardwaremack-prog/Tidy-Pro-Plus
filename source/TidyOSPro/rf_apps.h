@@ -1199,7 +1199,7 @@ public:
       cv->setPenColor(T.text); cv->setBrushColor(T.win); cv->drawText(&FONT_std_12, r.X1 + 2, y - 6, pl[k]);
     }
     for (int dB = -120; dB <= -40; dB += 40) { snprintf(b, sizeof(b), "%d", dB); cv->drawText(&FONT_std_12, gx + gw + 3, Yd(dB) - 6, b); }
-    bool bySec = spanS <= 900;
+    bool bySec = spanS <= d->SEC;                 // (the V3 keeps 5 minutes of seconds: longer spans go by the minute)
     int unit = bySec ? 1 : 60, n = spanS / unit, have = bySec ? d->secN : d->minN;
     // time axis
     for (int k = 0; k <= 4; ++k) {
