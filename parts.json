@@ -22,16 +22,16 @@
       "tidyos": {
         "path": "firmware/tidyos-pro-v4.bin",
         "offset": 524288,
-        "size": 2388176,
+        "size": 2388560,
         "slot": 3145728,
-        "appList": 959748
+        "appList": 959896
       },
       "tidyosFull": {
         "path": "firmware/tidyos-pro-v4-full.bin",
         "offset": 524288,
-        "size": 2692592,
+        "size": 2693120,
         "slot": 3145728,
-        "appList": 1137156
+        "appList": 1137304
       },
       "shelf": {
         "path": "firmware/parts/v4/shelf.bin",
@@ -67,16 +67,16 @@
       "tidyos": {
         "path": "firmware/tidyos-pro-v4-r8.bin",
         "offset": 524288,
-        "size": 2388384,
+        "size": 2388976,
         "slot": 3145728,
-        "appList": 959612
+        "appList": 959776
       },
       "tidyosFull": {
         "path": "firmware/tidyos-pro-v4-r8-full.bin",
         "offset": 524288,
-        "size": 2692880,
+        "size": 2693424,
         "slot": 3145728,
-        "appList": 1137020
+        "appList": 1137168
       },
       "shelf": {
         "path": "firmware/parts/v4-r8/shelf.bin",
@@ -107,16 +107,16 @@
       "tidyos": {
         "path": "firmware/tidyos-pro-v3.bin",
         "offset": 524288,
-        "size": 2378960,
+        "size": 2379424,
         "slot": 3145728,
-        "appList": 958188
+        "appList": 958336
       },
       "tidyosFull": {
         "path": "firmware/tidyos-pro-v3-full.bin",
         "offset": 524288,
-        "size": 2683392,
+        "size": 2683936,
         "slot": 3145728,
-        "appList": 1135588
+        "appList": 1135752
       }
     },
     "xiao": {
@@ -135,16 +135,16 @@
       "tidyos": {
         "path": "firmware/tidyos-pro-xiao.bin",
         "offset": 524288,
-        "size": 2559008,
+        "size": 2559536,
         "slot": 3670016,
-        "appList": 974920
+        "appList": 975084
       },
       "tidyosFull": {
         "path": "firmware/tidyos-pro-xiao-full.bin",
         "offset": 524288,
-        "size": 2863632,
+        "size": 2864160,
         "slot": 3670016,
-        "appList": 1152324
+        "appList": 1152472
       }
     }
   },
@@ -360,7 +360,7 @@
       "kb": 1
     }
   ],
-  "version": "3.5.1",
+  "version": "3.5.2",
   "shelfVersion": "1.20.0",
   "built": "2026-12-06"
 }
