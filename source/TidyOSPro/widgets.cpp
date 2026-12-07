@@ -336,13 +336,14 @@ void TextArea::processEvent(uiEvent * event)
 
 void wrapText(const std::string & text, int width, std::vector<std::string> & out)
 {
+  if (width < 8) width = 8;            // (a window too small to have columns made this loop forever, filling RAM)
   size_t st = 0;
   for (size_t i = 0; i <= text.size(); ++i) {
     if (i < text.size() && text[i] != '\n') continue;
     std::string para = text.substr(st, i - st);
     st = i + 1;
     if (para.empty()) { out.push_back(""); continue; }
-    while ((int)para.size() > width) {
+    while ((int)para.size() > width && out.size() < 4000) {
       int cut = para.rfind(' ', width);
       if (cut <= 0) cut = width;
       out.push_back(para.substr(0, cut));

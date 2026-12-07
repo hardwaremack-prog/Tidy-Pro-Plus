@@ -63,6 +63,13 @@ XIAO ESP32S3, 8 MB (partitions-xiao.csv)
 0x400000  ffat    3.9 MB  the board's file storage
 ```
 
+### 3.6.3: Coms safety fixes
+
+* A Coms message you type is changed to plain letters before it goes out (a phone's curly quotes, dashes and
+  emoji become ' " - and :) ), the same as messages that come in already were.
+* The text wrapper used by Messages, Coms and other viewers can no longer loop forever (filling the memory and
+  restarting the board) if a window is ever too narrow to have any columns.
+
 ### 3.6.2: Music starts right away, minimize has room, stocks, TidyOS panel switch, 4 colours
 
 * **Music starts when you press it.** On an iPhone, iPad or Mac (Safari) a song could wait for your next tap

@@ -1027,7 +1027,7 @@ void comsLog(std::vector<ChatLine> & out) { LOCK; out = s_coms; }
 void comsSend(const std::string & text)
 {
   if (text.empty() || !s_nowUp) return;
-  std::string t = text.substr(0, MAX_TEXT);
+  std::string t = toAscii(text).substr(0, MAX_TEXT);   // (a phone's curly quotes and emoji: plain letters, as received ones are)
   uint32_t id = esp_random();
   markSeen(id);
   uint8_t b[250];
