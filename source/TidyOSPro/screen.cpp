@@ -1239,6 +1239,16 @@ static void apManage()
   // no Wi-Fi set up, or it hasn't connected 25 s after start: open the hotspot
   if (!s_ap && !sta && (!gSet.ssid.length() || now > 25000)) apStart();
   if (!s_ap && gSet.hotspot) apStart();                         // "Run TidyOS Hotspot" in Settings
+  {                                                             // devices on the hotspot, no home Wi-Fi: stop searching
+    // (put back in 3.6.3 after 3.6.1 took it out: away from home - at work, in the car - the board kept hunting
+    // for home Wi-Fi, each hunt hopped the radio off the hotspot's channel, and the phone on the hotspot took
+    // ages to join, then dropped clicks. Soon after a device joins, too: a phone still joining gives up.)
+    static uint32_t emptySince = 0;
+    int n = s_ap ? WiFi.softAPgetStationNum() : 0;
+    if (n > 0) emptySince = 0; else if (!emptySince) emptySince = now;
+    if (s_ap && !sta && n > 0 && gSet.ssid.length() && now - s_apSince > 5000) staPause(true);
+    else if (s_staPaused && (n == 0 && now - emptySince > 30000)) staPause(false);   // all gone for 30 s: look again
+  }
   // on home Wi-Fi for 30 s and nobody uses the hotspot: close it (it holds memory, and it would sit on the router's
   // channel; the page already knows where TidyOS went). TidyOS's timing: Pro waited 5 minutes.
   if (s_ap && !gSet.hotspot && sta && s_connSince && now - s_connSince > 30000 && WiFi.softAPgetStationNum() == 0) apStop();

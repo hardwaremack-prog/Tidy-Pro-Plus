@@ -63,6 +63,14 @@ XIAO ESP32S3, 8 MB (partitions-xiao.csv)
 0x400000  ffat    3.9 MB  the board's file storage
 ```
 
+### 3.6.4: The hotspot is steady away from home again
+
+* **Away from home Wi-Fi (work, the car), the hotspot works properly again.** 3.6.1 took out the rule that stops
+  the board hunting for home Wi-Fi while a phone is on its hotspot. Each hunt hops the radio off the hotspot's
+  channel, so a phone took ages to join, then clicks on the desktop went nowhere. It's back: with a device on the
+  hotspot and home Wi-Fi not joined, the board stops looking (and looks again 30 s after everyone has left).
+  The every-2-minutes retry for a refused Wi-Fi password waits too.
+
 ### 3.6.3: Coms safety fixes
 
 * A Coms message you type is changed to plain letters before it goes out (a phone's curly quotes, dashes and

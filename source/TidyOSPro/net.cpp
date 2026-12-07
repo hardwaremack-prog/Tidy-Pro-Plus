@@ -270,7 +270,7 @@ void netTick()
   static uint32_t retryAt = 0;
   static int retries = 0;
   if (now) { s_tryAt = millis(); s_joinAt = 0; retries = 0; }
-  else if (s_nets.size() <= 1 && gSet.ssid.length() && !gSet.hotspot && !s_gaveUp && s_failReason &&
+  else if (s_nets.size() <= 1 && gSet.ssid.length() && !gSet.hotspot && !s_gaveUp && s_failReason && !screenStaPaused() &&
            millis() - retryAt > (screenApOn() && WiFi.softAPgetStationNum() > 0 ? 120000u : (uint32_t)std::min(60000, 10000 << std::min(retries, 3)))) {
     // The Wi-Fi library gives up for good on some refusals (202 "wrong password" among them) - and routers
     // refuse the first tries after a power-up now and then (3.0.1 log: 203, 202, then never again).
