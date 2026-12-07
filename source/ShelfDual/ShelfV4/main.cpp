@@ -4,10 +4,11 @@
 //  files on a microSD card. Other Shelves on the network see it in Messages.
 // =====================================================================
 #include "shelf.h"
-#include <esp_ota_ops.h>
 #include <WiFi.h>
 #include <ESPmDNS.h>
 #include <DNSServer.h>
+#include <new>
+#include <esp_ota_ops.h>
 #include <Preferences.h>
 #include <SD.h>
 #if defined(SHELF_MMC)
@@ -421,18 +422,6 @@ static void setupStorage() {
     if (onSD && SD.cardType() == CARD_NONE) { SD.end(); onSD = false; }
     if (onSD) { sdOnAlt = true; Serial.println("[shelf] microSD found on CS 4, MISO 6, CLK 47, MOSI 48"); }
   }
-  // The in-line module put on the other way round (CS on 39 ... MISO on 42): easy to do when it's fitted
-  // from the bottom of the board, and it's often soldered by the time anyone notices. The four pins are
-  // ordinary GPIOs, so they work either way round.
-  if (!onSD) {
-    SD.end(); sdSPI.end();
-    sdSPI.begin(40 + 1, 42, 40, 39);                   // CLK 41, MISO 42, MOSI 40, CS 39
-    for (int pin : {42, 40, 39}) gpio_pullup_en((gpio_num_t)pin);
-    if (SD.begin(39, sdSPI, 10000000, "/sd", 10)) onSD = true;
-    else if (SD.begin(39, sdSPI, 4000000, "/sd", 10)) onSD = true;
-    if (onSD && SD.cardType() == CARD_NONE) { SD.end(); onSD = false; }
-    if (onSD) Serial.println("[shelf] microSD found on the in-line pins, module turned round (CS 39, MOSI 40, CLK 41, MISO 42)");
-  }
 #endif
 #endif   // SHELF_MMC
   if (onSD) store = &SDCARD;
@@ -455,7 +444,9 @@ static void refreshStats() {
 }
 
 // ------------------------------------------------------------ Wi-Fi
+MemSwitches mem;
 static void startMDNS() {
+  if (!mem.mdns) return;                    // switched off to save memory
   if (mdnsOK || !MDNS.begin(hostName.c_str())) return;
   MDNS.addService("http", "tcp", 80);
   MDNS.addService("http", "tcp", 8080);
@@ -711,6 +702,11 @@ bool handleBoardApi(AsyncWebServerRequest* r, const String& url, WebRequestMetho
     pwrSave = b["on"] | true; prefs.putBool("pwrsave", pwrSave);
     sendJson(r, 200, String("{\"ok\":true,\"pwrSave\":") + (pwrSave ? "true" : "false") + "}"); return true;
   }
+  if (url == "/api/board/memory") {           // {coms:false, ...}: what runs, from the next start
+    static const char* const K[][2] = {{"coms","m_coms"},{"find","m_find"},{"screen","m_screen"},{"wx","m_wx"},{"news","m_news"},{"tags","m_tags"},{"mdns","m_mdns"}};
+    for (auto& k : K) if (b[k[0]].is<bool>()) prefs.putBool(k[1], b[k[0]].as<bool>());
+    sendJson(r, 200, "{\"ok\":true,\"restart\":true}"); return true;
+  }
   if (url == "/api/board/screen") {           // {sleep:true}: the screen sleeps after 5 minutes; false: stays on
     scrAutoSleep = b["sleep"] | false; prefs.putBool("scrsleep", scrAutoSleep); screenWake();
     sendJson(r, 200, String("{\"ok\":true,\"scrSleep\":") + (scrAutoSleep ? "true" : "false") + "}"); return true;
@@ -964,7 +960,16 @@ bool remoteBoardCommand(uint8_t cmd, const String& arg, String& out) {
 
 // ------------------------------------------------------------ setup / loop
 static void screenTask(void*);
-void crashBegin(); void crashReport();   // crashlog.cpp
+// Out of memory for a moment (two things starting at once on a board without PSRAM): wait for
+// the other tasks to give some back, instead of restarting the board straight away.
+static void memoryWait() {
+  static uint32_t since = 0;
+  uint32_t now = millis();
+  if (!since || now - since > 5000) since = now;
+  if (now - since > 2500) { since = 0; Serial.printf("[shelf] out of memory (free %u, largest block %u)\n", ESP.getFreeHeap(), ESP.getMaxAllocHeap()); throw std::bad_alloc(); }
+  vTaskDelay(pdMS_TO_TICKS(25));
+}
+void crashBegin(); void crashReport();   // crashlog.cpp (Tidy Pro Plus)
 void setup() {
   crashBegin();
   Serial.begin(115200);
@@ -1024,6 +1029,12 @@ void setup() {
   tzMin = prefs.getInt("tz", 0);
   scrAutoSleep = prefs.getBool("scrsleep", true);
   pwrSave = prefs.getBool("pwrsave", true);
+#if defined(SHELF_ESP32)
+  mem.coms = prefs.getBool("m_coms", true);   mem.find = prefs.getBool("m_find", true);
+  mem.screen = prefs.getBool("m_screen", true); mem.wx = prefs.getBool("m_wx", true);
+  mem.news = prefs.getBool("m_news", true);   mem.tags = prefs.getBool("m_tags", true);
+  mem.mdns = prefs.getBool("m_mdns", true);
+#endif
   firstSetup = !hotspotMode && !wifiSSID.length();
   adminBegin();
   locksBegin();
@@ -1064,12 +1075,13 @@ void setup() {
   setupServer(server8080);
   ledWebUp();
   btBegin();                  // plain ESP32: hands Bluetooth's unused memory to the web server
-  messagingBegin();
-  comsBegin();
+  messagingBegin(mem.find);
+  comsBegin(mem.coms);
   moveOpusOffMusic();                               // Opus songs on Music: onto their own shelf
   markMusicDirty();
   lastActivity = millis();
-  xTaskCreatePinnedToCore(screenTask, "screen", 6144, nullptr, 1, nullptr, 0);
+  if (mem.screen) xTaskCreatePinnedToCore(screenTask, "screen", 6144, nullptr, 1, nullptr, 0);
+  else if (oledOK) { oledMsg("Screen off", "to save memory", "(board settings)"); delay(1500); oledPower(1); oledOK = false; }
 }
 
 int onlinePeerCount();
