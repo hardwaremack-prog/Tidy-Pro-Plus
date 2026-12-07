@@ -155,7 +155,11 @@ static bool probeShelf(const String& ip, uint16_t port, uint32_t timeoutMs, Json
 
 // Quick TCP check of many addresses at once, so a whole /24 scans in a few seconds.
 static void findOpenPorts(const std::vector<uint32_t>& ips, uint16_t port, std::vector<uint32_t>& open) {
+#if defined(SHELF_ESP32)
+  const int BATCH = 6;    // a plain ESP32 has 16 connections in all: leave most for the web pages
+#else
   const int BATCH = 12;
+#endif
   for (size_t i = 0; i < ips.size(); i += BATCH) {
     int socks[BATCH]; size_t n = std::min((size_t)BATCH, ips.size() - i);
     fd_set wfds; FD_ZERO(&wfds); int maxfd = -1;
@@ -195,6 +199,7 @@ static void scanNetwork() {
   if (ntohl(m32) < 0xFFFFFF00u) m32 = htonl(0xFFFFFF00u);   // big networks: the 254 around us
   uint32_t base = ntohl(me32 & m32), count = ~ntohl(m32);
   std::vector<uint32_t> ips;
+  ips.reserve(std::min<uint32_t>(count, 1024));      // one block up front, not a dozen growing copies
   for (uint32_t i = 1; i < count && ips.size() < 1024; i++) { uint32_t ip = htonl(base + i); if (ip != me32) ips.push_back(ip); }
   lastScan.range = IPAddress(htonl(base + 1)).toString() + "\xE2\x80\x93" + IPAddress(htonl(base + count - 1)).toString();
   std::vector<uint32_t> open;
@@ -247,17 +252,40 @@ static void messagingTask(void*) {
       if (!deserializeJson(d, buf) && String(d["type"] | "") == "shelf-presence") notePeer(d, udp.remoteIP().toString(), "broadcast");
     }
     uint32_t now = millis();
-    if (now - lastBeat > 3000) { broadcastPresence(); lastBeat = now; }
-    if (scanRequested || (now - bootAt > 4000 && (lastScanAt == 0 || now - lastScanAt > 120000))) {
+    // Resting (nobody's used the board for a while): talk less, so the Wi-Fi radio can doze and
+    // the chip stays cooler. Hello every 15 s instead of 3, check-ins every 30 s instead of 5,
+    // a full look around the network every 10 minutes instead of 2.
+    bool rest = boardResting();
+    if (now - lastBeat > (rest ? 15000u : 3000u)) { broadcastPresence(); lastBeat = now; }
+    // The look around opens a dozen connections at once; never while someone's page is loading
+    // (on a plain ESP32 that's most of its connections and memory). An open page polls all the
+    // time, so after twice the wait it goes ahead anyway.
+    uint32_t every = rest ? 600000u : 120000u;
+    bool pageBusy = msSinceWeb() < 8000;
+    bool due = lastScanAt == 0 ? now - bootAt > 4000 : now - lastScanAt > every;
+    bool overdue = lastScanAt == 0 ? now - bootAt > 60000 : now - lastScanAt > 2 * every;
+#if defined(SHELF_ESP32)
+    // A plain ESP32 has no PSRAM: loading The Shelf's page takes about 60 KB, and a look around or
+    // a check-in on top of that (sockets, an HTTP request) used to run it out, so the board stopped
+    // answering or restarted. Here they wait while memory is short (a page loading), and the full
+    // look around only runs when asked (Messaging's search); hellos still find Shelves.
+    // (Not "while pages load": an open page asks something every few seconds, so that's always.)
+    bool lowMem = ESP.getFreeHeap() < 75000 || ESP.getMaxAllocHeap() < 32000;
+    if (scanRequested && !lowMem) { scanRequested = false; scanNetwork(); lastScanAt = millis(); }
+    if (!lowMem && now - lastCheck > (rest ? 30000u : 10000u)) { checkInWithKnown(); lastCheck = millis(); }
+    (void)due; (void)overdue; (void)pageBusy;
+#else
+    if (scanRequested || (due && (!pageBusy || overdue))) {
       scanRequested = false; scanNetwork(); lastScanAt = millis();
     }
-    if (now - lastCheck > 5000) { checkInWithKnown(); lastCheck = millis(); }
+    if (now - lastCheck > (rest ? 30000u : 5000u)) { checkInWithKnown(); lastCheck = millis(); }
+#endif
     saveKnownIfDue();
     vTaskDelay(pdMS_TO_TICKS(40));
   }
 }
 
-void messagingBegin() {
+void messagingBegin(bool search) {
   peersLock = xSemaphoreCreateMutex();
   mprefs.begin("msg", false);
   me.id = mprefs.getString("id", "");
@@ -268,7 +296,8 @@ void messagingBegin() {
   char t[17]; snprintf(t, sizeof t, "%08x%08x", esp_random(), esp_random()); instanceTag = t;
   mkdirs(CONV_DIR);
   loadKnown();
-  xTaskCreatePinnedToCore(messagingTask, "msg", 10240, nullptr, 1, nullptr, 0);
+  if (search) xTaskCreatePinnedToCore(messagingTask, "msg", 10240, nullptr, 1, nullptr, 0);
+  else Serial.println("[shelf] finding other Shelves is switched off (memory switch)");
 }
 
 void messagingLoop() {}

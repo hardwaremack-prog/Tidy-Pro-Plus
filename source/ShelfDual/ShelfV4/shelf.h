@@ -108,6 +108,10 @@ struct UploadCtx {           // multipart uploads (also freed with free())
   uint8_t buf[1];            // UPLOAD_BUF bytes (flexible size, same block)
 };
 #define UPLOAD_BUF (16 * 1024)
+// Buffers whose contents get written to the card. On the V4 MMC they're kept in internal RAM:
+// the SD/MMC host's DMA can't read PSRAM (where big mallocs land), and from PSRAM the driver
+// writes one 512-byte sector at a time, which is far slower.
+void* cardBufAlloc(size_t n);
 // Writes one block to a file being saved and makes it stick; if the card refuses it, reopens
 // the file and writes the block again where it belongs (up to 3 more times).
 bool writeBlockRetry(File& f, const char* path, const uint8_t* buf, size_t n, uint32_t& synced);
@@ -157,9 +161,27 @@ bool handleBtApi(AsyncWebServerRequest* r, const String& url, WebRequestMethod m
 bool isOtaUpload(const String& url);
 void otaBody(AsyncWebServerRequest* r, uint8_t* data, size_t len, size_t index, size_t total);
 bool handleOtaApi(AsyncWebServerRequest* r, const String& url, WebRequestMethod m);
+// speedtest.cpp: the settings page's speed test (Wi-Fi in and out, and the card on its own)
+bool isSpeedUpload(const String& url);
+void speedBody(AsyncWebServerRequest* r, uint8_t* data, size_t len, size_t index, size_t total);
+bool handleSpeedTestApi(AsyncWebServerRequest* r, const String& url, WebRequestMethod m);
+// cardpipe.cpp (V4 MMC): saving to the card on a task of its own, so Wi-Fi never waits on it
+#define PIPE_BIG   0
+#define PIPE_SPEED 1
+int  pipeOpen(uint8_t target, const char* id, uint64_t off);   // a slot, or -1 (then write directly)
+bool pipeFeed(int slot, const uint8_t* data, size_t len);
+bool pipeEnd(int slot, bool markDone, uint64_t chunkOff);
+bool pipeFinish(int slot, uint32_t timeoutMs);                  // waits for its blocks; frees the slot
+bool pipeTrim();                // gives the card writer's internal RAM back if it's idle
+void pipeStatsReset();          // speed test: what the card writer did (empty JSON off the V4 MMC)
+String pipeStatsJson();
+// bigfiles.cpp: Big Transfer (Heltec V4 MMC only; elsewhere these do nothing)
+bool isBigChunk(const String& url);
+void bigBody(AsyncWebServerRequest* r, uint8_t* data, size_t len, size_t index, size_t total);
+bool handleBigfilesApi(AsyncWebServerRequest* r, const String& url, WebRequestMethod m);
 bool handleThumbImportApi(AsyncWebServerRequest* r, const String& url, WebRequestMethod m);   // thumb_import.cpp
 extern volatile int otaPercent;
-void ledBegin();   // led.cpp: plain ESP32 blue LED as a status light
+void ledBegin();   // led.cpp: the board's LED as a status light (ESP32 blue, Heltec white)
 void ledWebUp();
 void ledOff();
 void comsSleep();   // coms.cpp: radios off before a deep sleep
@@ -169,15 +191,20 @@ void filesUploadDone(AsyncWebServerRequest* r);
 void portalMediaDone(AsyncWebServerRequest* r);
 bool serveContent(AsyncWebServerRequest* r, const String& url);   // /shared /play /data-files
 
-void messagingBegin();
-void comsBegin();
+void messagingBegin(bool search = true);   // search: false = no Shelf finder task (memory switch)
+void comsBegin(bool on = true);            // on: false = Meshed Comms off for good (memory switch)
 bool handleComsApi(AsyncWebServerRequest* r, const String& url, WebRequestMethod m);
 bool comsOn();
 bool comsWifiOn();      // Meshed Comms using 2.4 GHz (the Wi-Fi radio has to keep listening)
+bool boardResting();    // power saving has slowed the board down (nobody using it)
+uint32_t msSinceWeb();  // how long since the last web request
 extern String comsLastLine; extern uint32_t comsLastAt;
 void messagingLoop();
 void musicMetaLoop();
 void markMusicDirty();
+// Memory switches (plain ESP32): what runs, chosen in the settings page, read at start-up
+struct MemSwitches { bool coms = true, find = true, screen = true, wx = true, news = true, tags = true, mdns = true; };
+extern MemSwitches mem;
 void recordVisitor(const String& ip);
 int  countCategory(const String& cat);
 void invalidateCounts();

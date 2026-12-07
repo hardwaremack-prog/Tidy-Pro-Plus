@@ -19,6 +19,7 @@
 #include <U8g2lib.h>
 #include <SPI.h>
 #include <SD.h>
+#include <SD_MMC.h>
 #include <FFat.h>
 #include <Preferences.h>
 #include <esp_ota_ops.h>
@@ -52,6 +53,7 @@
 static U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(U8G2_R0, OLED_RST, OLED_SCL, OLED_SDA);
 static SPIClass sdSpi(FSPI);
 static bool s_card = false, s_ffat = false;
+static fs::FS * s_cardFs = &SD;          // the card: SPI (SD), or the V4 MMC's 4-bit reader (SD_MMC)
 static const esp_partition_t * s_tidy = nullptr, * s_shelf = nullptr;
 
 static bool hasApp(const esp_partition_t * p)
@@ -93,6 +95,20 @@ static bool mountCard(int cs, int miso, int clk, int mosi)
   return false;
 }
 
+// Heltec V4 MMC: a 4-bit SD/MMC reader on CLK 40, CMD 41, D0 42, D1 4, D2 38, D3 39 (The Shelf's -DSHELF_MMC wiring)
+static bool mountMMC()
+{
+#if !defined(TIDYOS_XIAO) && !defined(TIDYOS_V3) && !CONFIG_SPIRAM_MODE_OCT
+  SD_MMC.setPins(40, 41, 42, 4, 38, 39);
+  for (int pin : { 40, 41, 42, 4, 38, 39 }) gpio_pullup_en((gpio_num_t)pin);
+  if (SD_MMC.begin("/sd", false, false, SDMMC_FREQ_DEFAULT, 2) && SD_MMC.cardType() != CARD_NONE) return true;
+  SD_MMC.end();
+  if (SD_MMC.begin("/sd", true, false, SDMMC_FREQ_DEFAULT, 2) && SD_MMC.cardType() != CARD_NONE) return true;
+  SD_MMC.end();
+#endif
+  return false;
+}
+
 static std::string hexOf(const uint8_t * h)
 {
   char b[65];
@@ -125,7 +141,7 @@ static bool install(fs::File & f, const esp_partition_t * p, const char * name)
 
 static void note(const char * why)       // for TidyOS Pro to show after it starts (same as its old loader)
 {
-  if (s_card) { File l = SD.open("/tidyos/update.log", FILE_WRITE); if (l) { l.print(why); l.close(); return; } }
+  if (s_card) { File l = s_cardFs->open("/tidyos/update.log", FILE_WRITE); if (l) { l.print(why); l.close(); return; } }
   Preferences p; if (p.begin("tidyload", false)) { p.putString("note", why); p.end(); }
 }
 
@@ -133,7 +149,7 @@ static void tidyUpdate()
 {
   if (!s_tidy) return;
   fs::FS * where = nullptr;
-  if (s_card && SD.exists("/tidyos/update.bin")) where = &SD;
+  if (s_card && s_cardFs->exists("/tidyos/update.bin")) where = s_cardFs;
   else if (s_ffat && FFat.exists("/tidyos/update.bin")) where = &FFat;
   if (!where) return;
   File f = where->open("/tidyos/update.bin", FILE_READ);
@@ -150,7 +166,7 @@ static void tidyUpdate()
   mbedtls_sha256_finish_ret(&c, h);
   if (want.size() != 64 || hexOf(h) != want) {
     f.close();
-    if (where == &SD) SD.rename("/tidyos/update.bin", "/tidyos/update.bad"); else FFat.remove("/tidyos/update.bin");
+    if (where == s_cardFs) s_cardFs->rename("/tidyos/update.bin", "/tidyos/update.bad"); else FFat.remove("/tidyos/update.bin");
     note("the update file was damaged - nothing changed");
     return;
   }
@@ -166,7 +182,7 @@ static void shelfUpdate()
 {
   if (!s_shelf) return;
   fs::FS * where = nullptr;
-  if (s_card && SD.exists("/.shelf/update-app.bin")) where = &SD;
+  if (s_card && s_cardFs->exists("/.shelf/update-app.bin")) where = s_cardFs;
   else if (s_ffat && FFat.exists("/.shelf/update-app.bin")) where = &FFat;
   if (!where) return;
   File f = where->open("/.shelf/update-app.bin", FILE_READ);
@@ -218,6 +234,7 @@ void setup()
   s_card = mountCard(44, 8, 7, 9);                                    // CS D7, MISO D9, CLK D8, MOSI D10
 #else
   s_card = mountCard(4, 6, 47, 48) || mountCard(42, 39, 40, 41);
+  if (!s_card && mountMMC()) { s_card = true; s_cardFs = &SD_MMC; Serial.println("[TidyBoot] card on the 4-bit SD/MMC reader"); }
 #endif
   s_ffat = FFat.begin(false, "/ffat", 2, "ffat");
   tidyUpdate();

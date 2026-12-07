@@ -20,7 +20,8 @@ def trim(b):
     n = len(b.rstrip(b'\xff')); n = (n + 4095) // 4096 * 4096
     return b[:n]
 out = {'flash': 16 * 1048576, 'boards': {}}
-for b in ('v4', 'v4-r8', 'v3', 'xiao'):
+for b in ('v4', 'v4-r8', 'v4-mmc', 'v3', 'xiao'):
+    ab = 'v4' if b == 'v4-mmc' else b    # the V4 MMC runs the V4's TidyOS Pro
     v3 = b in ('v3', 'xiao')             # Heltec V3 / XIAO ESP32S3: 8 MB, TidyOS Pro only (boot images carry partitions-v3 / -xiao.csv)
     dual = os.path.join(fw, f'pro-{b}-main.bin' if v3 else f'pro-{b}-dual-main.bin')
     if not os.path.exists(dual): continue
@@ -51,7 +52,7 @@ for b in ('v4', 'v4-r8', 'v3', 'xiao'):
         img = d[a - BASE:e - BASE]
         img = img if name == 'www' else trim(img)
         if name == 'tidyos':   # published on their own already (field and full builds): reuse them
-            for k, p in (('tidyos', f'firmware/tidyos-pro-{b}.bin'), ('tidyosFull', f'firmware/tidyos-pro-{b}-full.bin')):
+            for k, p in (('tidyos', f'firmware/tidyos-pro-{ab}.bin'), ('tidyosFull', f'firmware/tidyos-pro-{ab}-full.bin')):
                 if os.path.exists(os.path.join(root, p)):
                     app = open(os.path.join(root, p), 'rb').read()
                     m = app.find(b'TIDYPLUS-APPS-1\0')
@@ -85,5 +86,7 @@ cfg = open(os.path.join(root, 'source/TidyOSPro/config.h')).read()
 out['version'] = re.search(r'#define TIDYOS_VERSION "([^"]+)"', cfg).group(1)
 try: out['shelfVersion'] = json.load(open(os.path.join(root, 'shelf/ota/shelf-v4-dual.json')))['version']
 except Exception: out['shelfVersion'] = ''
+try: out['shelfVersionMmc'] = json.load(open(os.path.join(root, 'shelf/ota/shelf-v4-mmc-dual.json')))['version']
+except Exception: out['shelfVersionMmc'] = ''
 out['built'] = datetime.date.today().isoformat()
 json.dump(out, open(os.path.join(root, 'parts.json'), 'w'), indent=2)

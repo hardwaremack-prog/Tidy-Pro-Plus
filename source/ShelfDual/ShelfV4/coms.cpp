@@ -41,6 +41,16 @@ struct SX1262 {
 #include <esp_wifi.h>
 #include "esp_rom_crc.h"
 
+#if defined(SHELF_XIAO)
+// Seeed XIAO ESP32S3 + Wio-SX1262: the SD card and the radio share one SPI bus (main.cpp's)
+#define LORA_NSS   XIAO_LORA_NSS
+#define LORA_SCK   SD_SCK
+#define LORA_MOSI  SD_MOSI
+#define LORA_MISO  SD_MISO
+#define LORA_RST   XIAO_LORA_RST
+#define LORA_BUSY  XIAO_LORA_BUSY
+#define LORA_DIO1  XIAO_LORA_DIO1
+#else
 // Heltec V4 radio wiring (from Heltec's datasheet / Meshtastic's heltec_v4 variant)
 #define LORA_NSS   8
 #define LORA_SCK   9
@@ -49,6 +59,7 @@ struct SX1262 {
 #define LORA_RST   12
 #define LORA_BUSY  13
 #define LORA_DIO1  14
+#endif
 // Front-end module (GC1109 on V4.2, KCT8103L on V4.3): its LDO, enable, and mode pins.
 #define FEM_POWER  7    // HIGH = power the FEM
 #define FEM_EN     2    // HIGH = chip enabled
@@ -79,7 +90,12 @@ static const size_t MAX_TEXT = 180, MAX_NAME = 16;
 static const char* LOG_FILE = DATA_ROOT "/coms-log.jsonl";
 static const char* RECEIPT_FILE = DATA_ROOT "/coms-receipts.jsonl";
 
+#if defined(SD_SHARES_LORA_SPI)
+extern SPIClass sdSPI;                      // main.cpp: one bus for the card and the radio (each has its own chip select)
+#define loraSPI sdSPI
+#else
 static SPIClass loraSPI(HSPI);              // the SD card has FSPI
+#endif
 static SX1262* radio = nullptr;
 static Preferences cprefs;
 static SemaphoreHandle_t comsLock;
@@ -204,10 +220,12 @@ static void femOn(bool on) {
   (void)on; return;                         // the V3 has no front-end module
 #endif
   pinMode(FEM_POWER, OUTPUT); pinMode(FEM_EN, OUTPUT);
-  pinMode(FEM_CPS, OUTPUT); pinMode(FEM_CTX, OUTPUT);
+  pinMode(FEM_CTX, OUTPUT);
+#if !CONFIG_SPIRAM_MODE_OCT
+  pinMode(FEM_CPS, OUTPUT); digitalWrite(FEM_CPS, LOW);   // (the V4-R8's GPIO 46 is its white LED)
+#endif
   digitalWrite(FEM_POWER, on ? HIGH : LOW);
   digitalWrite(FEM_EN, on ? HIGH : LOW);
-  digitalWrite(FEM_CPS, LOW);
   digitalWrite(FEM_CTX, LOW);
   if (on) delay(5);
 }
@@ -215,7 +233,9 @@ static void femTx(bool tx) {
 #if defined(SHELF_V3) || defined(SHELF_NO_RADIO)
   (void)tx; return;
 #endif
+#if !CONFIG_SPIRAM_MODE_OCT
   digitalWrite(FEM_CPS, tx ? HIGH : LOW);
+#endif
   digitalWrite(FEM_CTX, tx ? HIGH : LOW);
 }
 
@@ -258,6 +278,9 @@ static bool radioStart() {
   int st = radio->begin(FREQ, 125.0, 9, 5, RADIOLIB_SX126X_SYNC_WORD_PRIVATE, CHIP_DBM[level], 16, 1.8);
   if (st != RADIOLIB_ERR_NONE) { lastError = String("Radio didn't start (code ") + st + ")"; femOn(false); return false; }
   radio->setDio2AsRfSwitch(true);
+#ifdef XIAO_LORA_RXEN
+  radio->setRfSwitchPins(XIAO_LORA_RXEN, RADIOLIB_NC);   // Wio-SX1262: RX enable high while listening
+#endif
   radio->setCRC(2);
   radio->setCurrentLimit(140);
   radio->setPacketReceivedAction(onRx);
@@ -479,6 +502,8 @@ static void sendHello(bool answer) {
   size_t n = header(b, T_HELLO, id);
 #if defined(SHELF_ESP32)
   b[n++] = 32;
+#elif defined(SHELF_XIAO)
+  b[n++] = 33;                                // XIAO ESP32S3 (board.js shows "XIAO"; older pages show "V33")
 #elif defined(SHELF_V3)
   b[n++] = 3;
 #else
@@ -1081,9 +1106,11 @@ static void comsTask(void*) {
 // Deep sleep (main.cpp): radios off first
 void comsSleep() { if (radioUp) radioStop(); if (nowUp) nowStop(); }
 
-void comsBegin() {
+static bool comsAllowed = true;      // false: switched off in the memory switches (nothing loaded, no task)
+void comsBegin(bool on) {
   comsLock = xSemaphoreCreateRecursiveMutex();
   cprefs.begin("coms", false);
+  comsAllowed = on;
   uint64_t mac = ESP.getEfuseMac();
   (void)mac;
   myNode = meshNodeId();
@@ -1096,6 +1123,7 @@ void comsBegin() {
 #ifdef SHELF_NO_RADIO
   bandNow = true;                                    // 2.4 GHz is all a plain ESP32 has
 #endif
+  if (!on) { enabled = false; Serial.println("[shelf] Meshed Comms is switched off (memory switch)"); return; }
   loadLog();
   for (auto& l : logRam) if (l.indexOf("\"mine\":true") >= 0) {     // my messages, so receipts match
     int p = l.indexOf("\"id\":\""); if (p >= 0) myIds.push_back(strtoul(l.substring(p + 6, p + 14).c_str(), nullptr, 16));
@@ -1258,6 +1286,7 @@ bool handleComsApi(AsyncWebServerRequest* r, const String& url, WebRequestMethod
     return true;
   }
   if (url == "/api/coms/toggle") {
+    if (!comsAllowed) { sendErr(r, 409, "Meshed Comms is switched off to save memory. Turn it on in the board's settings (Memory), then restart."); return true; }
     enabled = b["on"] | false;
     cprefs.putBool("on", enabled);
     sendJson(r, 200, String("{\"enabled\":") + (enabled ? "true" : "false") + "}");

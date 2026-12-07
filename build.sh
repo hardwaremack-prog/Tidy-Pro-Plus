@@ -8,6 +8,7 @@
 #   TidyOSPro   TidyOS Pro itself                    -> the "tidyos" app slot
 #   TidyBoot    the boot menu (and update installer)  -> the "menu" (factory) slot
 #   ShelfDual   The Shelf, built for dual boot        -> the "shelf" app slot (+ its web app in "www")
+#               (and for the Heltec V4 MMC, a V4 with a 4-bit SD/MMC card reader: -DSHELF_MMC, board id v4-mmc)
 #
 # Needs: arduino-cli, esp32 core 2.0.17 (FabGL doesn't build on 3.x), and the libraries:
 #   libraries/FabGL      FabGL 1.0.9 with TidyOS's patches and the ESP32-S3 port (in this repo)
@@ -67,12 +68,28 @@ for v in ${ONLY:-v4 r8 v3 xiao}; do
     --build-property "compiler.c.elf.extra_flags=-Wl,--wrap=esp_panic_handler" \
     --build-property "upload.maximum_size=2097152" --library "$PWD/source/ShelfDual/libraries/SD" --library "$PWD/source/ShelfDual/libraries/AsyncTCP" \
     --build-path "$B/b-shelf$sfx" source/ShelfDual/ShelfV4
+  [ $v = v4 ] || continue
+  # Heltec V4 MMC: the same board with a 4-bit SD/MMC card reader (The Shelf's -DSHELF_MMC build). TidyOS Pro and
+  # the boot menu are the V4's own (they find the card on its 4-bit pins); The Shelf gets its fast network library
+  # (source/ShelfDual/fastnet), put into the core for this one build and then put back.
+  SDKDIR="$CORE/tools/sdk/esp32s3"
+  [ -d "$SDKDIR" ] || SDKDIR="$(ls -d "$HOME"/.arduino15/packages/esp32/hardware/esp32/2.0.17/tools/sdk/esp32s3 2>/dev/null | head -1)"
+  cp "$SDKDIR/lib/liblwip.a" "$B/liblwip.stock.a"; cp "$SDKDIR/qio_qspi/include/sdkconfig.h" "$B/sdkconfig.stock.h"
+  trap 'cp "$B/liblwip.stock.a" "$SDKDIR/lib/liblwip.a"; cp "$B/sdkconfig.stock.h" "$SDKDIR/qio_qspi/include/sdkconfig.h"' EXIT
+  cp source/ShelfDual/fastnet/liblwip.a "$SDKDIR/lib/liblwip.a"; cp source/ShelfDual/fastnet/sdkconfig.h "$SDKDIR/qio_qspi/include/sdkconfig.h"
+  arduino-cli compile --clean --fqbn "$F" ${TP[@]+"${TP[@]}"} \
+    --build-property "compiler.cpp.extra_flags=-DCONFIG_ASYNC_TCP_RUNNING_CORE=0 -DCONFIG_ASYNC_TCP_STACK_SIZE=16384 -DCONFIG_ASYNC_TCP_QUEUE_SIZE=256 -DSHELF_DUALBOOT -DSHELF_MMC" \
+    --build-property "compiler.c.elf.extra_flags=-Wl,--wrap=esp_panic_handler -Wl,--wrap=sdmmc_read_sectors -Wl,--wrap=sdmmc_write_sectors" \
+    --build-property "upload.maximum_size=2097152" --library "$PWD/source/ShelfDual/libraries/SD" --library "$PWD/source/ShelfDual/libraries/AsyncTCP" \
+    --build-path "$B/b-shelfmmc" source/ShelfDual/ShelfV4
+  cp "$B/liblwip.stock.a" "$SDKDIR/lib/liblwip.a"; cp "$B/sdkconfig.stock.h" "$SDKDIR/qio_qspi/include/sdkconfig.h"; trap - EXIT
 done
 rm -f source/TidyBoot/partitions.csv source/ShelfDual/ShelfV4/partitions.csv
 # The Shelf's web app (LittleFS image), as published by The Shelf's installer site
 S=https://hardwaremack-prog.github.io/The-Shelf-Heltec-V4900mhzMesh/ota
 [ -f "$B/shelf-v4-www.bin.gz" ]    || curl -fsSL -o "$B/shelf-v4-www.bin.gz"    "${SHELF_WWW:-$S/shelf-v4-www.bin.gz}"
 [ -f "$B/shelf-v4-r8-www.bin.gz" ] || curl -fsSL -o "$B/shelf-v4-r8-www.bin.gz" "${SHELF_WWW_R8:-$S/shelf-v4-r8-www.bin.gz}"
-python3 tools/package.py "$VER" "$B" "$B/shelf-v4-www.bin.gz" "$B/shelf-v4-r8-www.bin.gz"
+[ -f "$B/shelf-v4-mmc-www.bin.gz" ] || curl -fsSL -o "$B/shelf-v4-mmc-www.bin.gz" "${SHELF_WWW_MMC:-$S/shelf-v4-mmc-www.bin.gz}"
+python3 tools/package.py "$VER" "$B" "$B/shelf-v4-www.bin.gz" "$B/shelf-v4-r8-www.bin.gz" "$B/shelf-v4-mmc-www.bin.gz"
 python3 tools/parts.py
 ls -la firmware

@@ -116,6 +116,7 @@ bool allowedWhenReadOnly(const String& url, WebRequestMethod m) {
   if (url.startsWith("/api/messaging/")) return true;                 // Messages and other Shelves saying hello
   if (url == "/api/coms/send" || url.startsWith("/api/coms/remote/")) return true;
   if (url == "/api/board/time" || url == "/api/board/showing") return true;   // the clock, the screen
+  if (url == "/api/board/speedtest/up" || url == "/api/board/speedtest/pipe") return true;                          // speed test: nothing is kept
   if (url == "/api/locks/unlock" || url == "/api/locks/relock") return true;  // folder locks' viewing password
   if (url == "/api/board/wxdata" || url == "/api/board/news") return true;                                 // a browser passing on the weather
   if (url.startsWith("/api/bt/") && url != "/api/bt/power" && url != "/api/bt/forget") return true;   // playing to a headset

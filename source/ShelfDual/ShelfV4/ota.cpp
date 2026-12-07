@@ -22,14 +22,20 @@
 #include <esp_ota_ops.h>
 #include <esp_partition.h>
 
-#if defined(SHELF_DUALBOOT) && CONFIG_SPIRAM_MODE_OCT
+#if defined(SHELF_DUALBOOT) && defined(SHELF_MMC)
+  #define FW_ID "shelf-v4-mmc-dual"
+#elif defined(SHELF_DUALBOOT) && CONFIG_SPIRAM_MODE_OCT
   #define FW_ID "shelf-v4-r8-dual"
 #elif defined(SHELF_DUALBOOT)
   #define FW_ID "shelf-v4-dual"
 #elif defined(SHELF_ESP32)
   #define FW_ID "shelf-esp32"
+#elif defined(SHELF_XIAO)
+  #define FW_ID "shelf-xiao"
 #elif defined(SHELF_V3)
   #define FW_ID "shelf-v3"
+#elif defined(SHELF_MMC)
+  #define FW_ID "shelf-v4-mmc"
 #elif CONFIG_SPIRAM_MODE_OCT
   #define FW_ID "shelf-v4-r8"
 #else

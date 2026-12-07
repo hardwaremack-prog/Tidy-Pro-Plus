@@ -10,6 +10,13 @@
 #include <DNSServer.h>
 #include <Preferences.h>
 #include <SD.h>
+#if defined(SHELF_MMC)
+#include <SD_MMC.h>
+#include <driver/gpio.h>
+#define SDCARD SD_MMC      // the card is on the SD/MMC host, not SPI
+#else
+#define SDCARD SD
+#endif
 #include <SPI.h>
 #include <FFat.h>
 #include <LittleFS.h>
@@ -48,6 +55,8 @@ static DNSServer dns;
 static Preferences prefs;
 #if CONFIG_IDF_TARGET_ESP32
 static SPIClass sdSPI(VSPI);       // plain ESP32: FSPI is the flash chip's own bus
+#elif defined(SD_SHARES_LORA_SPI)
+SPIClass sdSPI(FSPI);              // XIAO: the LoRa radio uses this bus too (coms.cpp)
 #else
 static SPIClass sdSPI(FSPI);
 #endif
@@ -67,6 +76,34 @@ static uint32_t lastActivity = 0;
 static int onlineShelves = 0;
 
 String currentIP() { return staOK ? WiFi.localIP().toString() : WiFi.softAPIP().toString(); }
+
+// Why the last try at joining the home Wi-Fi failed, in plain words (shown on the screen, the
+// settings page and the serial log), so "it won't connect" says what actually went wrong.
+static volatile uint8_t wifiWhyCode = 0;
+static const char* wifiWhyText(uint8_t r) {
+  switch (r) {
+    case 0: return "";
+    case WIFI_REASON_NO_AP_FOUND: return "Not found (5 GHz?)";
+    case WIFI_REASON_AUTH_FAIL:
+    case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:
+    case WIFI_REASON_HANDSHAKE_TIMEOUT:
+    case WIFI_REASON_802_1X_AUTH_FAILED:
+      return "Wrong password?";
+    case WIFI_REASON_AUTH_EXPIRE:
+    case WIFI_REASON_ASSOC_FAIL:
+    case WIFI_REASON_ASSOC_EXPIRE: return "No answer";
+    case WIFI_REASON_ASSOC_TOOMANY: return "Network full";
+    case WIFI_REASON_BEACON_TIMEOUT: return "Signal lost";
+    case WIFI_REASON_CONNECTION_FAIL: return "Refused";
+    default: return "Couldn't join";
+  }
+}
+static bool onPiHotspot() {
+  // A Raspberry Pi hotspot (NetworkManager's "shared" network) hands out 10.42.0.x. Its Wi-Fi
+  // chip buffers badly for clients that doze between beacons, so on one the board stays awake.
+  IPAddress g = WiFi.gatewayIP();
+  return staOK && g[0] == 10 && g[1] == 42;
+}
 
 // ------------------------------------------------------------ OLED
 static bool oledInline = false;
@@ -91,6 +128,14 @@ static bool tryVext(int pin, int level) {
 }
 
 static void powerOLED() {
+#if defined(SHELF_XIAO)
+  oledOK = probeOLED();             // a screen is optional here: no screen, no drawing
+  if (!oledOK) return;
+  oled.setBusClock(800000);
+  oled.begin();
+  oled.setContrast(200);
+  return;
+#endif
 #if defined(SHELF_ESP32)
   oledOK = probeOLED();             // a screen is optional here: no screen, no drawing
 #ifdef OLED_INLINE_VCC
@@ -138,8 +183,8 @@ static void powerOLED() {
 // is held high. The R8 build doesn't touch GPIO37 (its PSRAM) and just reads GPIO1.
 static float battV = -1;
 static void readBattery() {
-#if defined(SHELF_ESP32)
-  return;                           // no battery divider on a dev board
+#if defined(SHELF_ESP32) || defined(SHELF_XIAO)
+  return;                           // no battery divider on a pin (dev board / XIAO)
 #endif
   uint32_t mv = 0;
 #if defined(SHELF_V3)
@@ -271,7 +316,8 @@ static void drawStatusPage() {
   } else {
     oled.drawStr(0, 24, "Connecting Wi-Fi...");
     oled.drawStr(0, 35, wifiSSID.c_str());
-    bottom = BOARD_NAME " v" FW_VERSION;
+    bottom = wifiWhyCode ? String(wifiWhyText(wifiWhyCode)) : String(BOARD_NAME);   // why the last try failed, once it has
+                                                    // (the version is drawn bottom right)
   }
   if (storeTotal) {
     int w = (int)((storeUsed * 62ULL) / storeTotal);
@@ -281,7 +327,10 @@ static void drawStatusPage() {
     oled.drawStr(128 - oled.getStrWidth(fr.c_str()), 46, fr.c_str());
   }
   // what the two buttons do (EN/RST is a hardware reset: it restarts the board the moment it's pressed)
+  const char* ver = "v" FW_VERSION;                 // the firmware version, small, bottom right
   if (oledInline) {                                 // EN is past the bottom-right corner
+    oled.setFont(u8g2_font_4x6_tf);                 // (the button hints aren't drawn here: the row above is free)
+    oled.drawStr(128 - oled.getStrWidth(ver), 53, ver);
     oled.setFont(u8g2_font_5x7_tf);                 // a bit smaller, to leave room for "EN restart"
     int bw = oled.getStrWidth(bottom.c_str());
     oled.drawStr(0, 62, bottom.c_str());
@@ -297,16 +346,44 @@ static void drawStatusPage() {
   const char* keys = "RST restart \xC2\xB7 PRG 1x hold 2x next";
 #endif
   oled.drawUTF8((128 - oled.getUTF8Width(keys)) / 2, 53, keys);
-  oled.setFont(u8g2_font_6x10_tf);
+  int vw = oled.getStrWidth(ver);
+  oled.drawStr(128 - vw, 62, ver);
+  oled.setFont(u8g2_font_6x10_tf);                  // a long address: smaller letters, so the version fits beside it
+  if (oled.getStrWidth(bottom.c_str()) + 4 + vw > 128) oled.setFont(u8g2_font_5x7_tf);
   oled.drawStr(0, 62, bottom.c_str());
 }
 #include "screen_pages.h"
 
 // ------------------------------------------------------------ storage
+const char* sdMode = "";                   // V4 MMC: how the card came up ("4-bit, 40 MHz" ...)
 bool sdOnAlt = false;                       // the card is on the second layout (GNSS connector free)
 static void setupStorage() {
+#if defined(SHELF_MMC)
+  // 4-bit SD/MMC. Fastest first (40 MHz), then 20 MHz for longer jumpers, then 1-bit
+  // (D0 only) in case the D1/D2/D3 wiring isn't right, so a card still works while you check it.
+  static const int mmcPins[] = {SD_MMC_CLK, SD_MMC_CMD, SD_MMC_D0, SD_MMC_D1, SD_MMC_D2, SD_MMC_D3};
+  SD_MMC.setPins(SD_MMC_CLK, SD_MMC_CMD, SD_MMC_D0, SD_MMC_D1, SD_MMC_D2, SD_MMC_D3);
+  struct { bool oneBit; int khz; const char* what; } tries[] = {
+    {false, SDMMC_FREQ_HIGHSPEED, "4-bit, 40 MHz"}, {false, SDMMC_FREQ_DEFAULT, "4-bit, 20 MHz"},
+    {true, SDMMC_FREQ_DEFAULT, "1-bit, 20 MHz"}};
+  for (auto& t : tries) {
+    // the card's lines need pull-ups; most readers have them, the ESP32's own back them up
+    for (int pin : mmcPins) gpio_pullup_en((gpio_num_t)pin);
+    if (SD_MMC.begin("/sd", t.oneBit, false, t.khz, 10) && SD_MMC.cardType() != CARD_NONE) {
+      for (int pin : mmcPins) gpio_pullup_en((gpio_num_t)pin);
+      onSD = true;
+      sdMode = t.what;                     // shown on the settings page
+      Serial.printf("[shelf] microSD found on SD/MMC, %s\n", t.what);
+      break;
+    }
+    SD_MMC.end();
+  }
+#else
 #ifdef SD_ALT_CS
   pinMode(SD_ALT_CS, INPUT_PULLUP);          // keeps a card on the other layout deselected meanwhile
+#endif
+#ifdef XIAO_LORA_NSS
+  pinMode(XIAO_LORA_NSS, OUTPUT); digitalWrite(XIAO_LORA_NSS, HIGH);   // the radio keeps off the shared bus
 #endif
   sdSPI.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
   // Bare microSD breakouts have no pull-up resistors. Without one the card's data-out line
@@ -357,7 +434,8 @@ static void setupStorage() {
     if (onSD) Serial.println("[shelf] microSD found on the in-line pins, module turned round (CS 39, MOSI 40, CLK 41, MISO 42)");
   }
 #endif
-  if (onSD) store = &SD;
+#endif   // SHELF_MMC
+  if (onSD) store = &SDCARD;
   else {
     oledMsg("THE SHELF " BOARD_SHORT, "No microSD found", "Using board flash", "(first boot formats)");
     if (!FFat.begin(true, "/ffat", 10, "ffat")) oledMsg("Storage error", "Flash format failed");
@@ -371,7 +449,7 @@ static void setupStorage() {
 }
 
 static void refreshStats() {
-  if (onSD) { storeTotal = SD.totalBytes(); storeUsed = SD.usedBytes(); }
+  if (onSD) { storeTotal = SDCARD.totalBytes(); storeUsed = SDCARD.usedBytes(); }
   else { storeTotal = FFat.totalBytes(); storeUsed = FFat.usedBytes(); }
   statsDirty = false;
 }
@@ -465,7 +543,7 @@ static void goDeepSleep() {
   if (oledInline) { digitalWrite(OLED_INLINE_VCC, LOW); gpio_hold_en((gpio_num_t)OLED_INLINE_VCC); gpio_deep_sleep_hold_en(); }
 #endif
   WiFi.disconnect(true); WiFi.mode(WIFI_OFF);
-  if (onSD) SD.end();
+  if (onSD) SDCARD.end();
   Serial.flush();
   rtc_gpio_pullup_en((gpio_num_t)PIN_BUTTON); rtc_gpio_pulldown_dis((gpio_num_t)PIN_BUTTON);
   esp_sleep_enable_ext0_wakeup((gpio_num_t)PIN_BUTTON, 0);
@@ -508,13 +586,26 @@ static void powerTick(uint32_t now) {
     setCpuFrequencyMhz(80);
     slowNow = true;
   }
-  bool nap = slowNow && staOK && !apActive && !comsWifiOn();   // (Meshed Comms on 900 MHz only: the Wi-Fi can still nap)
+  bool nap = slowNow && staOK && !apActive && !comsWifiOn() && !onPiHotspot();   // (Meshed Comms on 900 MHz only: the Wi-Fi can still nap)
   // napping: the radio sleeps between the router's beacons and wakes for every one, so it still
   // hears everything addressed to it; full speed again with the first request
   // (WIFI_PS_MAX_MODEM, which skips beacons, made the board miss the network's "who has this
   // address?" broadcasts, so after a while nobody could reach it until it was reset)
   if (nap != wifiNap) { WiFi.setSleep(nap ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE); wifiNap = nap; }
+  // Close to the router, it doesn't need to shout: on a home Wi-Fi with a strong signal the
+  // transmitter drops from full power (19.5 dBm) to 13 dBm, which cuts the current (and heat) of
+  // every packet sent. A weaker signal puts full power straight back. Its own Wi-Fi and 2.4 GHz
+  // Coms keep full power: there, range is the point.
+  static uint32_t txAt = 0; static bool txLow = false;
+  if (now - txAt > 10000) {
+    txAt = now;
+    int rssi = staOK ? WiFi.RSSI() : -100;
+    bool low = pwrSave && staOK && !apActive && !comsWifiOn() && !onPiHotspot() && rssi < 0 && (txLow ? rssi > -65 : rssi > -55);
+    if (low != txLow) { WiFi.setTxPower(low ? WIFI_POWER_13dBm : WIFI_POWER_19_5dBm); txLow = low; }
+  }
 }
+bool boardResting() { return slowNow; }
+uint32_t msSinceWeb() { return millis() - lastWebAt; }
 // A battery run flat hurts it: at 5% or less for two minutes (on battery, not USB: charging lifts
 // it straight back up), the board says so and switches itself off like Power off does (Wi-Fi,
 // radios, GPS, screen), waking every hour to look again and going straight back to sleep until
@@ -531,7 +622,7 @@ static void lowBatteryTick(uint32_t now) {
 }
 
 static void onJoined() {
-  staOK = true;
+  staOK = true; wifiWhyCode = 0;
   Serial.printf("[shelf] joined \"%s\" as %s\n", wifiSSID.c_str(), WiFi.localIP().toString().c_str());
   WiFi.setSleep(false); wifiNap = false;            // power saving looks again on the next loop
   startMDNS();
@@ -562,10 +653,12 @@ bool handleBoardApi(AsyncWebServerRequest* r, const String& url, WebRequestMetho
       "\",\"total\":" + String((double)storeTotal, 0) + ",\"used\":" + String((double)storeUsed, 0) + ",\"host\":\"" + hostName +
       "\",\"ip\":\"" + currentIP() + "\",\"ssid\":\"" + jsonEsc(staOK ? WiFi.SSID() : String("")) + "\",\"rssi\":" + (staOK ? WiFi.RSSI() : 0) +
       ",\"ap\":" + (apActive ? "true" : "false") + ",\"apName\":\"" + jsonEsc(ownSSID) + "\",\"hotspot\":" + (hotspotMode ? "true" : "false") +
-      ",\"setup\":" + (firstSetup ? "true" : "false") + ",\"homeSsid\":\"" + jsonEsc(wifiSSID) + "\",\"homeIp\":\"" + prefs.getString("homeip", "") + "\",\"apOpen\":" + (ownPass.length() >= 8 ? "false" : "true") + ",\"apPass\":\"" + jsonEsc(ownPass) + "\"" +
+      ",\"setup\":" + (firstSetup ? "true" : "false") + ",\"homeSsid\":\"" + jsonEsc(wifiSSID) + "\",\"homeIp\":\"" + prefs.getString("homeip", "") + "\",\"wifiWhy\":\"" + (staOK ? "" : wifiWhyText(wifiWhyCode)) + "\",\"wifiWhyCode\":" + (staOK ? 0 : wifiWhyCode) + ",\"piHotspot\":" + (onPiHotspot() ? "true" : "false") + ",\"apOpen\":" + (ownPass.length() >= 8 ? "false" : "true") + ",\"apPass\":\"" + jsonEsc(ownPass) + "\"" +
       ",\"clients\":" + (apActive ? WiFi.softAPgetStationNum() : 0) + ",\"timeSet\":" + (time(nullptr) > 1700000000 ? "true" : "false") + ",\"tz\":" + tzMin + ",\"scrSleep\":" + (scrAutoSleep ? "true" : "false") + ",\"pwrSave\":" + (pwrSave ? "true" : "false") + ",\"cpuMhz\":" + getCpuFrequencyMhz() + ",\"temp\":" + String(temperatureRead(), 1) +
       ",\"uptime\":" + (millis() / 1000) +
-      ",\"sdPins\":\"" + String(sdOnAlt ? "CS 4, MISO 6, CLK 47, MOSI 48" : SD_PINS) + "\",\"gps\":" + (gpsAvailable() ? "true" : "false") + ",\"sdRetries\":" + String(sdRetries) + ",\"sdFailures\":" + String(sdFailures) + ",\"heap\":" + ESP.getFreeHeap() + ",\"psram\":" + ESP.getPsramSize() + "}";
+      ",\"sdPins\":\"" + String(sdOnAlt ? "CS 4, MISO 6, CLK 47, MOSI 48" : SD_PINS) + "\",\"sdMode\":\"" + String(sdMode) + "\",\"tcpWnd\":" + String((unsigned)CONFIG_LWIP_TCP_WND_DEFAULT) + ",\"gps\":" + (gpsAvailable() ? "true" : "false") + ",\"sdRetries\":" + String(sdRetries) + ",\"sdFailures\":" + String(sdFailures) + ",\"heap\":" + ESP.getFreeHeap() + ",\"maxBlock\":" + ESP.getMaxAllocHeap() + ",\"minHeap\":" + ESP.getMinFreeHeap() + ",\"psram\":" + ESP.getPsramSize() +
+      ",\"mem\":{\"coms\":" + (mem.coms ? "true" : "false") + ",\"find\":" + (mem.find ? "true" : "false") + ",\"screen\":" + (mem.screen ? "true" : "false") +
+      ",\"wx\":" + (mem.wx ? "true" : "false") + ",\"news\":" + (mem.news ? "true" : "false") + ",\"tags\":" + (mem.tags ? "true" : "false") + ",\"mdns\":" + (mem.mdns ? "true" : "false") + "}}";
     sendJson(r, 200, s); return true;
   }
   if (url == "/api/board/wifi/scan") {
@@ -671,17 +764,23 @@ class ShelfHandler : public AsyncWebHandler {
   bool canHandle(AsyncWebServerRequest* r) const override {
     const String& u = r->url();
     return u.startsWith("/api/") || u.startsWith("/shared/") || u.startsWith("/play/") || u.startsWith("/data-files/") ||
-           u == "/" || u == "/index.html" || u == "/update";
+           u == "/" || u == "/index.html" || u == "/update"
+#if defined(SHELF_MMC)
+           || u.startsWith("/bigfiles-dl/")
+#endif
+           ;
   }
   bool isRequestHandlerTrivial() const override { return false; }
 
   void handleBody(AsyncWebServerRequest* r, uint8_t* data, size_t len, size_t index, size_t total) override {
     if (isOtaUpload(r->url())) { otaBody(r, data, len, index, total); return; }   // firmware updates go straight to flash
+    if (isBigChunk(r->url())) { bigBody(r, data, len, index, total); return; }        // Big Transfer chunks go straight to the card
+    if (isSpeedUpload(r->url())) { speedBody(r, data, len, index, total); return; }   // speed test: counted, not kept
     if (index == 0) {
       if (r->_tempObject) return;
       if (r->client() && total > 64 * 1024) r->client()->setRxTimeout(30);   // big pasted pictures / docs: don't drop on a slow card
       bool ram = total <= BODY_RAM_MAX;
-      Body* b = (Body*)malloc(sizeof(Body) + (ram ? total : UPLOAD_BUF));
+      Body* b = (Body*)(ram ? malloc(sizeof(Body) + total) : cardBufAlloc(sizeof(Body) + UPLOAD_BUF));
       if (!b) return;
       memset(b, 0, sizeof(Body));
       b->magic = BODY_MAGIC; b->len = total; b->tooBig = total > BODY_MAX && !isCardFileUpload(r->url());   // card restores can be big
@@ -743,7 +842,7 @@ class ShelfHandler : public AsyncWebHandler {
     }
     try {
     if (serveContent(r, url)) return;
-    bool done = handleGpsApi(r, url, m) || handleOtaApi(r, url, m) || handleBtApi(r, url, m) || handleThumbImportApi(r, url, m) || handleCardApi(r, url, m) || handleBoardApi(r, url, m) || handleComsApi(r, url, m) || handleMessagingApi(r, url, m) || handleFilesApi(r, url, m) || handleToolsApi(r, url, m);
+    bool done = handleSpeedTestApi(r, url, m) || handleBigfilesApi(r, url, m) || handleGpsApi(r, url, m) || handleOtaApi(r, url, m) || handleBtApi(r, url, m) || handleThumbImportApi(r, url, m) || handleCardApi(r, url, m) || handleBoardApi(r, url, m) || handleComsApi(r, url, m) || handleMessagingApi(r, url, m) || handleFilesApi(r, url, m) || handleToolsApi(r, url, m);
     if (!done) sendErr(r, 404, "Not found");
     } catch (...) {
       // out of memory part-way through (a big list on a board without PSRAM): say so, keep running
@@ -869,6 +968,15 @@ void crashBegin(); void crashReport();   // crashlog.cpp
 void setup() {
   crashBegin();
   Serial.begin(115200);
+  Serial.printf("\n[shelf] The Shelf %s for %s starting\n", FW_VERSION, BOARD_NAME);
+#if defined(SHELF_FASTNET)
+  // V4 MMC fast network (fastnet/): use the Wi-Fi buffer counts from its sdkconfig.h. Without
+  // this, Arduino swaps in its own fixed counts (4 static + 32 dynamic RX) when Wi-Fi starts.
+  WiFi.useStaticBuffers(true);
+  Serial.printf("[shelf] fast network: TCP window %u, send buffer %u, Wi-Fi RX %u+%u\n", (unsigned)CONFIG_LWIP_TCP_WND_DEFAULT,
+                (unsigned)CONFIG_LWIP_TCP_SND_BUF_DEFAULT, (unsigned)CONFIG_ESP32_WIFI_STATIC_RX_BUFFER_NUM, (unsigned)CONFIG_ESP32_WIFI_DYNAMIC_RX_BUFFER_NUM);
+#endif
+  std::set_new_handler(memoryWait);
 #ifdef SHELF_DUALBOOT
   // dual boot: the next restart goes back to the boot menu (TidyBoot)
   if (const esp_partition_t* menu = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_FACTORY, "menu"))
@@ -878,6 +986,8 @@ void setup() {
   gpio_deep_sleep_hold_dis();                 // let go of pins held through a power-off
 #if defined(SHELF_ESP32)
   gpio_hold_dis((gpio_num_t)OLED_INLINE_VCC);
+#elif defined(SHELF_XIAO)
+  // (no Vext: GPIO 40 is the radio's BUSY line on the XIAO)
 #elif CONFIG_SPIRAM_MODE_OCT
   gpio_hold_dis((gpio_num_t)PIN_VEXT_R8);
 #else
@@ -925,13 +1035,26 @@ void setup() {
 
   WiFi.persistent(false);
   WiFi.setHostname(hostName.c_str());
+  // Accept networks that still offer the older WPA (WPA1) next to WPA2. A Raspberry Pi's hotspot
+  // (Pi OS Bookworm/Trixie, NetworkManager) does exactly that, and the ESP32 core's default
+  // minimum (WPA2 only) made the board walk away from it without even trying the password.
+  WiFi.setMinSecurity(WIFI_AUTH_WPA_PSK);
+  // Look on every channel and pick the strongest copy of the network, instead of the first one heard.
+  WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
+  WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
+  WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) {
+    uint8_t r = info.wifi_sta_disconnected.reason;
+    if (r == WIFI_REASON_ASSOC_LEAVE) return;      // (our own disconnect before a retry)
+    if (r != wifiWhyCode) Serial.printf("[shelf] home Wi-Fi: %s (reason %u)\n", wifiWhyText(r), r);
+    wifiWhyCode = r;
+  }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
   if (wifiSSID.length() && !hotspotMode) {
     WiFi.mode(WIFI_STA); WiFi.setAutoReconnect(true);
     WiFi.begin(wifiSSID.c_str(), wifiPass.c_str());
     uint32_t t0 = millis();
     while (WiFi.status() != WL_CONNECTED && millis() - t0 < 20000) {
       char b[16]; snprintf(b, sizeof b, "%lus", (unsigned long)((millis() - t0) / 1000));
-      oledMsg("Connecting", wifiSSID.c_str(), b); delay(400);
+      oledMsg("Connecting", wifiSSID.c_str(), b, wifiWhyText(wifiWhyCode)); delay(400);
     }
     if (WiFi.status() == WL_CONNECTED) onJoined();
   }

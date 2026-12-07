@@ -63,6 +63,17 @@ XIAO ESP32S3, 8 MB (partitions-xiao.csv)
 0x400000  ffat    3.9 MB  the board's file storage
 ```
 
+### 3.6.0: Heltec V4 MMC (4-bit SD card reader) in the flasher
+
+* **New board in the flasher: Heltec V4 MMC**, a V4 with a 4-bit SD/MMC card reader (CLK 40, CMD 41, D0 42,
+  D1 4, D2 38, D3 39), about three times as fast as SPI. It installs **The Shelf's V4 MMC build** (its fast network
+  library and Big Transfer) as the dual-boot Shelf, next to TidyOS Pro. There's a one-click button for it too.
+* **TidyOS Pro and the boot menu find the card on the 4-bit pins** (after the SPI wirings, so boards wired those ways
+  start just as before). Updates waiting on that card install from the boot menu as usual. Those pins are the GPS
+  header's, so there's no GPS on a V4 MMC.
+* **The dual-boot Shelf is now 1.21.6** on every V4 (was 1.20.0), with its own updates for the V4 MMC
+  (`shelf/ota/shelf-v4-mmc-dual.*`).
+
 ### 3.5.4: two pages no longer take turns
 
 * When a second page opens TidyOS (an iPhone's Wi-Fi sign-in sheet plus Safari, say), the first one is told it was

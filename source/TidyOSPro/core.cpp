@@ -17,6 +17,7 @@
 #include "driver/spi_master.h"
 #include <SPI.h>
 #include <SD.h>
+#include <SD_MMC.h>
 #include "driver/gpio.h"
 #include "esp_bt.h"
 #include "esp_freertos_hooks.h"
@@ -1575,6 +1576,34 @@ static bool mountSD(int miso, int mosi, int clk, int cs, const char * name)
 
 bool gnssAlreadyFound();   // rf_engine.cpp: a GPS is already running on 39-42
 
+// Heltec V4 MMC: a 4-bit SD/MMC card reader on the S3's SD/MMC host (The Shelf's -DSHELF_MMC wiring), about three
+// times as fast as SPI. CLK 40, CMD 41, D0 42, D1 4, D2 38, D3 39: the GPS header's pins, so no GPS with it (the
+// wiring's name says "in-line" for that). Same tries as The Shelf: 4-bit at 40 MHz, 20 MHz, then 1-bit.
+static bool s_sdMmc = false;
+static bool mountMMC()
+{
+#if defined(TIDYOS_V4) && !defined(TIDYOS_V3) && !defined(TIDYOS_XIAO) && !CONFIG_SPIRAM_MODE_OCT
+  static const int pins[] = { 40, 41, 42, 4, 38, 39 };
+  SD_MMC.setPins(40, 41, 42, 4, 38, 39);
+  struct { bool oneBit; int khz; const char * what; } tries[] = {
+    { false, SDMMC_FREQ_HIGHSPEED, "V4 MMC in-line 4-bit SD/MMC, 40 MHz (CLK 40, CMD 41, D0 42, D1 4, D2 38, D3 39)" },
+    { false, SDMMC_FREQ_DEFAULT,   "V4 MMC in-line 4-bit SD/MMC, 20 MHz (CLK 40, CMD 41, D0 42, D1 4, D2 38, D3 39)" },
+    { true,  SDMMC_FREQ_DEFAULT,   "V4 MMC in-line 1-bit SD/MMC (D1-D3 not answering: check them)" } };
+  for (auto & t : tries) {
+    for (int pin : pins) gpio_pullup_en((gpio_num_t)pin);
+    if (SD_MMC.begin(SD_MOUNT, t.oneBit, false, t.khz, 2) && SD_MMC.cardType() != CARD_NONE) {
+      for (int pin : pins) gpio_pullup_en((gpio_num_t)pin);
+      gSDWiring = t.what; s_sdMmc = true;
+      Serial.printf("[TidyOS] SD card found on %s (%llu MB)\n", t.what, SD_MMC.cardSize() >> 20);
+      return true;
+    }
+    SD_MMC.end();
+  }
+  Serial.println("[TidyOS] no SD card on the 4-bit SD/MMC pins");
+#endif
+  return false;
+}
+
 static bool mountAnySD()
 {
 #if defined(TIDYOS_XIAO)
@@ -1590,6 +1619,9 @@ static bool mountAnySD()
   if (gnssAlreadyFound()) return false;     // 39-42 belong to a GPS that is already running
   // (the card is tried before looking for a GPS, like The Shelf does: probing for a GPS pokes 40 and 42)
   if (mountSD(SD_INLINE_MISO, SD_INLINE_MOSI, SD_INLINE_CLK, SD_INLINE_CS, "Shelf in-line (CS 42, MOSI 41, CLK 40, MISO 39)")) return true;
+  // Heltec V4 MMC: the 4-bit reader (after the in-line try, which leaves a card in SD/MMC mode alone: its chip
+  // select there is the card's D3, which only listens; before the turned-round try, which would clock it)
+  if (mountMMC()) return true;
   // the in-line module the other way round (easy to do when it's fitted from the bottom of the board, and
   // often soldered before anyone notices): the four pins are ordinary GPIOs, so they work reversed too
   return mountSD(42, 40, 41, 39, "in-line, module turned round (CS 39, MOSI 40, CLK 41, MISO 42)");
@@ -1624,8 +1656,8 @@ void sdTurnOff()
   gSet.sdOn = false;
   settingsSave();
   if (gSDMounted) {
-    SD.end();
-    SD_SPI_END();
+    if (s_sdMmc) { SD_MMC.end(); s_sdMmc = false; }
+    else { SD.end(); SD_SPI_END(); }
     gSDMounted = false;
     gSDWiring = "none";
     Serial.println("[TidyOS] SD card turned off");

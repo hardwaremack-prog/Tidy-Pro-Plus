@@ -23,6 +23,7 @@ usage: package.py VERSION BUILD_DIR SHELF_WWW_V4 SHELF_WWW_R8
 import sys, os, json, gzip, hashlib, re
 
 ver, bd, www_v4, www_r8 = sys.argv[1:5]
+www_mmc = sys.argv[5] if len(sys.argv) > 5 else ''
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 fw = os.path.join(root, 'firmware'); os.makedirs(fw, exist_ok=True)
 ota = os.path.join(root, 'shelf', 'ota'); os.makedirs(ota, exist_ok=True)
@@ -37,20 +38,23 @@ def shelf_version():
     s = open(os.path.join(root, 'source', 'ShelfDual', 'ShelfV4', 'board.h')).read()
     return re.search(r'#define FW_VERSION "([^"]+)"', s).group(1)
 
-NAMES = {'v4': 'Heltec V4', 'v4-r8': 'Heltec V4-R8', 'v3': 'Heltec V3', 'xiao': 'Seeed XIAO ESP32S3'}
+NAMES = {'v4': 'Heltec V4', 'v4-r8': 'Heltec V4-R8', 'v4-mmc': 'Heltec V4 MMC', 'v3': 'Heltec V3', 'xiao': 'Seeed XIAO ESP32S3'}
 ONLY_TIDY = ('v3', 'xiao')                         # 8 MB boards: TidyOS Pro only, no Shelf
-for b, sfx in (('v4', ''), ('v4-r8', 'r8'), ('v3', 'v3'), ('xiao', 'xiao')):
-    s3, boot, shelf = (os.path.join(bd, 'b-s3' + sfx), os.path.join(bd, 'b-boot' + sfx), os.path.join(bd, 'b-shelf' + sfx))
+# v4-mmc: a Heltec V4 with a 4-bit SD/MMC card reader. TidyOS Pro and the boot menu are the V4's (they find the
+# card on either); only The Shelf differs (its -DSHELF_MMC build, in b-shelfmmc).
+for b, sfx, ssfx in (('v4', '', ''), ('v4-r8', 'r8', 'r8'), ('v4-mmc', '', 'mmc'), ('v3', 'v3', 'v3'), ('xiao', 'xiao', 'xiao')):
+    s3, boot, shelf = (os.path.join(bd, 'b-s3' + sfx), os.path.join(bd, 'b-boot' + sfx), os.path.join(bd, 'b-shelf' + ssfx))
+    ab = 'v4' if b == 'v4-mmc' else b               # whose TidyOS Pro files these are
     if not os.path.exists(os.path.join(s3, 'TidyOSPro.ino.bin')):
         print('skipping', b, '(not built)'); continue
     bl = rd(os.path.join(s3, 'TidyOSPro.ino.bootloader.bin'))
     pt = rd(os.path.join(s3, 'TidyOSPro.ino.partitions.bin'))
     menu = rd(os.path.join(boot, 'TidyBoot.ino.bin'))
     app = rd(os.path.join(s3, 'TidyOSPro.ino.bin'))
-    open(os.path.join(fw, f'tidyos-pro-{b}.bin'), 'wb').write(app)          # field build
+    open(os.path.join(fw, f'tidyos-pro-{ab}.bin'), 'wb').write(app)          # field build
     fp = os.path.join(bd, 'b-s3' + sfx + 'full', 'TidyOSPro.ino.bin')
     if os.path.exists(fp):
-        app = rd(fp); open(os.path.join(fw, f'tidyos-pro-{b}-full.bin'), 'wb').write(app)
+        app = rd(fp); open(os.path.join(fw, f'tidyos-pro-{ab}-full.bin'), 'wb').write(app)
     assert len(menu) <= TIDY - MENU, 'boot menu too big'
     slot = 0x400000 - TIDY if b == 'xiao' else SHELF - TIDY     # partitions-xiao.csv: a 3.5 MB TidyOS Pro slot
     assert len(app) <= slot, 'TidyOS Pro too big'
@@ -58,28 +62,28 @@ for b, sfx in (('v4', ''), ('v4-r8', 'r8'), ('v3', 'v3'), ('xiao', 'xiao')):
     open(os.path.join(fw, f'pro-{b}-boot.bin'), 'wb').write(bootimg)
     main = bytearray(b'\xff' * (TIDY + len(app) - 0xE000))
     place(main, MENU, menu, 0xE000); place(main, TIDY, app, 0xE000)
-    open(os.path.join(fw, f'pro-{b}-main.bin'), 'wb').write(main)
+    if b != 'v4-mmc': open(os.path.join(fw, f'pro-{b}-main.bin'), 'wb').write(main)
     parts = lambda m: [{'path': f'firmware/pro-{b}-boot.bin', 'offset': 0}, {'path': f'firmware/{m}', 'offset': 0xE000}]
     name = 'TidyOS Pro for ' + NAMES[b]
     json.dump({'name': name, 'version': ver, 'new_install_prompt_erase': True,
-               'builds': [{'chipFamily': 'ESP32-S3', 'parts': parts(f'pro-{b}-main.bin')}]},
+               'builds': [{'chipFamily': 'ESP32-S3', 'parts': parts(f'pro-{ab}-main.bin')}]},
               open(os.path.join(root, f'manifest-pro-{b}' + ('-install' if b in ONLY_TIDY else '') + '.json'), 'w'), indent=2)
-    # TidyOS Pro's own updater
-    json.dump({'name': name, 'version': ver,
+    # TidyOS Pro's own updater (the V4 MMC reads the V4's)
+    if b != 'v4-mmc': json.dump({'name': name, 'version': ver,
                'tidyos': {'version': ver, 'app': f'firmware/tidyos-pro-{b}' + ('-full' if os.path.exists(fp) else '') + '.bin', 'size': len(app), 'sha256': hashlib.sha256(app).hexdigest()}},
               open(os.path.join(root, {'v4': 'manifest-pro.json', 'v4-r8': 'manifest-pro-r8.json', 'v3': 'manifest-pro-v3.json', 'xiao': 'manifest-pro-xiao.json'}[b]), 'w'), indent=2)
     if b in ONLY_TIDY:                              # no Shelf on the V3 or the XIAO
         print(f'{b}: menu {len(menu)//1024} KB, TidyOS Pro {len(app)//1024} KB of {slot//1024} KB'); continue
     # dual boot: + The Shelf and its web app
     sp = os.path.join(shelf, 'ShelfV4.ino.bin')
-    wp = www_v4 if b == 'v4' else www_r8
+    wp = {'v4': www_v4, 'v4-r8': www_r8, 'v4-mmc': www_mmc}[b]
     old = os.path.join(fw, f'pro-{b}-dual-main.bin')
     reuse = not os.path.exists(sp) and os.path.exists(old)   # The Shelf not rebuilt: take it from the image already here
     if reuse:
         o = rd(old)
         sapp = o[SHELF - 0xE000:WWW - 0xE000].rstrip(b'\xff'); sapp += b'\xff' * (-len(sapp) % 16)
         www = o[WWW - 0xE000:END_DUAL - 0xE000]
-    if reuse or (os.path.exists(sp) and os.path.exists(wp)):
+    if reuse or (os.path.exists(sp) and wp and os.path.exists(wp)):
         if not reuse: sapp = rd(sp); www = gzip.open(wp).read() if wp.endswith('.gz') else rd(wp)
         assert len(sapp) <= WWW - SHELF and len(www) <= END_DUAL - WWW
         dual = bytearray(b'\xff' * (END_DUAL - 0xE000))
