@@ -63,6 +63,14 @@ XIAO ESP32S3, 8 MB (partitions-xiao.csv)
 0x400000  ffat    3.9 MB  the board's file storage
 ```
 
+### 3.5.3: the desktop page stays connected on the V4
+
+* 3.5.0 brought over TidyOS's low-memory guard, which let go of the browser whenever screen data was waiting and
+  under 12 KB was free. On the V4 that's normal while the screen streams, so the page kept connecting and
+  disconnecting. Now it only lets go when memory is really short (6 KB with PSRAM, 12 KB on the V3) **and** the
+  browser has taken nothing for 4 s. The page also waits 20 s (was 10 s) without hearing from the board before
+  it reconnects.
+
 ### 3.5.2: Test Signal sweeps up and down
 
 * **Test Signal > Pattern > Up and down the band**: climbs to the top of the band and back down again, over and

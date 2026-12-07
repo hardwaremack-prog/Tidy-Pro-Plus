@@ -149,7 +149,7 @@ function lost(){if(!ws)return;var w=ws;ws=null;w.onclose=w.onmessage=null;try{w.
 // TidyOS says something at least once a second. Silence means the network went away under us (joining the
 // home Wi-Fi moves the hotspot to the router's channel and drops this device) without the browser noticing:
 // don't sit on a frozen picture, say so and show where TidyOS went.
-var lastRx=0;setInterval(function(){if(ws&&ws.readyState==1&&Date.now()-lastRx>10000)lost();},1000);
+var lastRx=0;setInterval(function(){if(ws&&ws.readyState==1&&Date.now()-lastRx>20000)lost();},1000);
 // Lost TidyOS (it joined your Wi-Fi, or switched to its hotspot): the yellow bar with links to where it went,
 // and this page goes there by itself as soon as this device can reach it.
 var goT=null;
@@ -1274,12 +1274,20 @@ static void screenTask(void *)
       // Let go of a stuck browser at once; if memory still hasn't come back after 45 s with nobody connected,
       // restart the hotspot, which throws away everything waiting to go out on it.
       {
-        static uint32_t lowSince = 0;
+        // TidyOS Pro: only when memory is really short (6K on a board with PSRAM, 12K on the V3) AND the browser has
+        // stopped taking data (nothing sent for 4 s). 3.5.0 let go whenever data was waiting with under 12K free,
+        // and on the V4 that's normal while the screen streams: the page kept connecting and disconnecting.
+        static uint32_t lowSince = 0, stuckSince = 0;
+        static size_t lastPend = 0;
+        size_t pend = s_view ? outPending() : 0;
+        if (!pend || pend != lastPend) stuckSince = now;           // sending (or nothing to send): not stuck
+        lastPend = pend;
+        bool stuck = pend && now - stuckSince > 4000;
         size_t fr = ESP.getFreeHeap();
-        if (fr >= 12 * 1024) lowSince = 0;
+        if (fr >= (psramFound() ? 6u : 12u) * 1024) lowSince = 0;
         else {
-          if (!lowSince) { lowSince = now; Serial.printf("[TidyOS] low memory: %uK free, hotspot devices %d, browser %s\n", (unsigned)(fr / 1024), s_ap ? WiFi.softAPgetStationNum() : 0, s_view ? (outPending() ? "stuck" : "on") : "off"); }
-          if (s_view && outPending() && now - lowSince > 2000) { dropViewer(); Serial.println("[TidyOS] low memory: let go of the stuck browser"); }
+          if (!lowSince) { lowSince = now; Serial.printf("[TidyOS] low memory: %uK free, hotspot devices %d, browser %s\n", (unsigned)(fr / 1024), s_ap ? WiFi.softAPgetStationNum() : 0, s_view ? (stuck ? "stuck" : "on") : "off"); }
+          if (s_view && stuck && now - lowSince > 2000) { dropViewer(); Serial.println("[TidyOS] low memory: let go of the stuck browser"); }
           // A device on the hotspot that stops taking data (Wi-Fi power saving, weak signal) has its traffic held
           // by the Wi-Fi driver - up to ~25K - until it leaves (2.9.4 log: 28K to 3K in 14 s with no browser).
           // Disconnect the hotspot's devices: they rejoin in a few seconds and the held memory comes straight back.
