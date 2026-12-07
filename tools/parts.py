@@ -65,7 +65,7 @@ for b in ('v4', 'v4-r8', 'v4-mmc', 'v3', 'xiao'):
     print(b, {k: v['size'] for k, v in info.items() if isinstance(v, dict)})
 # The desktop apps. bit = the firmware's bit number (core.cpp ALL_ICONS); full = only in the full build;
 # kb = about how much flash the app adds (measured: full build with and without it).
-# Left out of the firmware since 3.4.37 (room for the RF tools): Browser 13, Pictures 27, HTML Games 30, HTML Programs 31.
+# Left out of the firmware since 3.4.37 (room for the RF tools): Browser 13, HTML Games 30, HTML Programs 31 (Pictures back in 3.6.1).
 out['apps'] = [
   # field tools
   ('RF Sweep', 0, 'field', 0, 0), ('Meter Traffic', 1, 'field', 0, 0), ('Site Survey', 2, 'field', 0, 0),
@@ -77,7 +77,7 @@ out['apps'] = [
   ('Switches', 20, 'core', 0, 0), ('The Shelf', 21, 'core', 0, 0), ('Settings', 18, 'core', 0, 0),
   # the rest of TidyOS-ESP32: only in the full build
   ('Ready', 22, 'extra', 1, 4), ('Steady', 23, 'extra', 1, 8), ('Rugged', 24, 'extra', 1, 171), ('Latch', 29, 'extra', 1, 30),
-  ('Games', 25, 'extra', 1, 51), ('Doodle', 26, 'extra', 1, 11), ('Music', 28, 'extra', 1, 1),
+  ('Games', 25, 'extra', 1, 51), ('Doodle', 26, 'extra', 1, 11), ('Pictures', 27, 'extra', 1, 18), ('Music', 28, 'extra', 1, 1),
 ]
 out['apps'] = [dict(zip(('name', 'bit', 'group', 'full', 'kb'), a)) for a in out['apps']]
 # what the flasher installs: versions and build date (shown on the page)

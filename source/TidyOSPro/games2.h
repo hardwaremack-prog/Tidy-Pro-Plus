@@ -91,9 +91,10 @@ public:
     FILE * f = fopen(savePath().c_str(), "rb");
     if (!f) return false;
     SaveHead h;
-    static uint8_t t2[ROWS][COLS];                // (read into spare room first: a bad file leaves the game as it was)
-    bool ok = fread(&h, sizeof(h), 1, f) == 1 && h.magic == 0x4C524431 && fread(t2, sizeof(t2), 1, f) == 1;
+    uint8_t (*t2)[COLS] = (uint8_t (*)[COLS])malloc(ROWS * COLS);   // read into spare room first: a bad file leaves the game as it was
+    bool ok = t2 && fread(&h, sizeof(h), 1, f) == 1 && h.magic == 0x4C524431 && fread(t2, ROWS * COLS, 1, f) == 1;
     if (ok) { memcpy(type, t2, sizeof(type)); ok = fread(hp, sizeof(hp), 1, f) == 1; }
+    free(t2);
     fclose(f);
     if (!ok) { newGame(); return false; }
     pr = h.pr; pc = h.pc; cash = h.cash; fuel = h.fuel; maxFuel = h.maxFuel; hull = h.hull; maxHull = h.maxHull;

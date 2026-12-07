@@ -154,7 +154,7 @@ static void deskDropTick()                  // on the desktop's timer
 {
   if (s_dropNoteN && !dropNoteOn()) { s_dropNoteN = 0; s_dropNoteSeq++; }      // (time's up: the box goes back)
   if (s_panNote1[0] && !panNoteOn()) { s_panNote1[0] = 0; s_dropNoteSeq++; }
-  { static bool was = false; bool now = musicQuickPlaying(); if (now != was) { was = now; s_dropNoteSeq++; } }   // the MP3 button shows playing
+  { static bool was = false; bool now = musicQuickPlaying(); if (now != was) { was = now; s_dropNoteSeq++; } }   // the Music button shows playing
   while (s_dropR != s_dropW) {
     char name[100];
     portENTER_CRITICAL(&s_dropMux);
@@ -666,8 +666,8 @@ static void drawDeskPanel(Canvas * cv)
 #ifdef TIDYOS_HTML5
   {                                                          // MP3, volume - / +, next: evenly between the time and the drop box
     int left = x + clockW, right = r.X2 - 92;               // the space between the time and the drop box
-    const int D = 17, mw = 29, by = r.Y1 + 10;               // round buttons (MP3 a pill), 17 px: an odd size draws a round circle
-    // the same space everywhere: time | MP3 | - | + | N | drop box
+    const int D = 17, mw = 42, by = r.Y1 + 10;               // round buttons (Music a pill), 17 px: an odd size draws a round circle
+    // the same space everywhere: time | Music | - | + | N | drop box
     int g = imax(2, (right - left - (mw + 3 * D)) / 5);
     int bx = left + g + imax(0, (right - left - (mw + 3 * D) - 5 * g) / 2);
     s_mp3Btn    = Rect(bx, by, bx + mw - 1, by + D - 1);
@@ -690,10 +690,12 @@ static void drawDeskPanel(Canvas * cv)
       cv->setPenColor(hot ? T.accentText : T.text);
       cv->drawText(&FONT_std_12, (q.X1 + q.X2 + 1) / 2 - cv->textExtent(&FONT_std_12, t) / 2, cy - 6, t);
     };
-    btn(s_mp3Btn, "MP3", on);
-    btn(s_volDnBtn, "-", false);
-    btn(s_volUpBtn, "+", false);
-    btn(s_nextBtn, "N", false);
+    if (s_mp3Btn.X1 > left) {                                // (room for them beside the time)
+      btn(s_mp3Btn, "Music", on);
+      btn(s_volDnBtn, "-", false);
+      btn(s_volUpBtn, "+", false);
+      btn(s_nextBtn, "N", false);
+    } else s_mp3Btn = s_volDnBtn = s_volUpBtn = s_nextBtn = Rect(0, 0, -1, -1);
     cv->setBrushColor(T.win);
   }
   {                                                          // the drop box, right of the time

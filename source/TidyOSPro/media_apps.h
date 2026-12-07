@@ -1,3 +1,5 @@
+#include <memory>
+#include <new>
 #pragma once
 // ====================================================================== Pictures + Music
 // (included from apps.cpp)
@@ -86,6 +88,8 @@ struct Ditherer {
   }
   uint8_t px(int x, int y, int r, int g, int b) const {
     static const int8_t B4[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
+    // a colour the screen has (white paper, black ink) is used as it is, with no dots
+    for (int i = 0; i < n; ++i) if (abs(r - pr[i]) < 12 && abs(g - pg[i]) < 12 && abs(b - pb[i]) < 12) return out[i];
     int d = (2 * B4[y & 3][x & 3] - 15) * (n <= 2 ? 8 : 3);   // -120..+120 (pure white stays white, black black)
     r += d; g += d; b += d;
     int best = 0; long bd = 1L << 30;
@@ -101,7 +105,8 @@ struct Ditherer {
 // ---- the picture cache (the shrunk, dithered picture the view paints from): 4 bits a pixel, so half the size it
 // was - it lives on the board's small flash when there's no SD card. Header: width, height (2 x 16 bits), then
 // the 16 palette bytes (RGBA2222); rows of (width + 1) / 2 bytes, two pixels each.
-static uint8_t s_pvMap[256];                          // RGBA2222 byte -> palette index
+static uint8_t s_pvMap[256];
+static uint8_t * s_pvRowBuf = nullptr;                // 1 KB, while a picture's cache is being written                          // RGBA2222 byte -> palette index
 static int s_pvBpp = 4;                               // bits a pixel in the cache: 1 (black & white), 2 or 4
 static void pvHeader(FILE * out, int w, int h)
 {
@@ -115,16 +120,35 @@ static void pvHeader(FILE * out, int w, int h)
   fwrite(pal, 1, 16, out);
 }
 static const int PV_HEAD = 22;
+// the cache file, written through a 2 KB buffer: the flash is slow at many small writes (a row is ~120 bytes)
+static char * s_pvOutBuf = nullptr;                   // its 2 KB write buffer, only while writing
+static FILE * pvOpenOut()
+{
+  FILE * f = fopen(pvCache().c_str(), "wb");
+  if (!f) return f;
+  if (!s_pvOutBuf) s_pvOutBuf = (char *)malloc(2048);
+  if (s_pvOutBuf) setvbuf(f, s_pvOutBuf, _IOFBF, 2048);
+  if (!s_pvRowBuf) s_pvRowBuf = (uint8_t *)malloc(1024);
+  return f;
+}
+static void pvCloseOut(FILE * f)
+{
+  if (f) fclose(f);
+  free(s_pvOutBuf); s_pvOutBuf = nullptr;
+  free(s_pvRowBuf); s_pvRowBuf = nullptr;
+}
 static int pvRowBytes(int w, int bpp) { return (w * bpp + 7) / 8; }
 static void pvRows(FILE * out, const uint8_t * px, int w, int rows)
 {
-  static uint8_t b[1024];                             // (static: off the stack)
-  int per = 8 / s_pvBpp, wc = imin(w, (int)sizeof(b) * per), rb = pvRowBytes(w, s_pvBpp);
+  static uint8_t sb[64];                              // (the 1 KB row buffer only exists while a picture is opened)
+  uint8_t * b = s_pvRowBuf ? s_pvRowBuf : sb;
+  const size_t bsz = s_pvRowBuf ? 1024 : sizeof(sb);
+  int per = 8 / s_pvBpp, wc = imin(w, (int)bsz * per), rb = pvRowBytes(w, s_pvBpp);
   for (int r = 0; r < rows; ++r, px += w) {
-    memset(b, 0, sizeof(b));
+    memset(b, 0, bsz);
     for (int x = 0; x < wc; ++x) b[x / per] |= s_pvMap[px[x]] << (8 - s_pvBpp - (x % per) * s_pvBpp);
-    fwrite(b, 1, imin(rb, (int)sizeof(b)), out);
-    for (int k = sizeof(b); k < rb; ++k) fputc(0, out);
+    fwrite(b, 1, imin(rb, (int)bsz), out);
+    for (int k = bsz; k < rb; ++k) fputc(0, out);
   }
 }
 // room for the cache? On the board's flash a nearly full disk gets very slow (it seemed to lock up), so keep
@@ -182,6 +206,8 @@ static std::string pvDecode(const std::string & path, int & outW, int & outH, in
 {
   remove(pvCache().c_str());                          // (its room counts as free for the new one)
   FILE * f = fopen(path.c_str(), "rb");
+  std::unique_ptr<char[]> inBuf(f ? new (std::nothrow) char[2048] : nullptr);   // read in 2 KB pieces (the flash is slow
+  if (f && inBuf) setvbuf(f, inBuf.get(), _IOFBF, 2048);                           // at small reads) - freed when done
   if (!f) return "Can't open that file.";
   std::string err;
   const char * e = fileExt(path.c_str());
@@ -200,7 +226,7 @@ static std::string pvDecode(const std::string & path, int & outW, int & outH, in
       err = pvRoom(j.w, j.h);
       if (err.empty()) {
       j.stripe = (uint8_t *)malloc((size_t)j.w * 16 + 16);
-      j.out = fopen(pvCache().c_str(), "wb");
+      j.out = pvOpenOut();
       if (!j.stripe || !j.out) err = !j.stripe ? "Not enough memory to open this picture." : "Can't write the picture cache.";
       else {
         pvHeader(j.out, j.w, j.h);
@@ -210,7 +236,7 @@ static std::string pvDecode(const std::string & path, int & outW, int & outH, in
         outW = j.w; outH = j.h;
       }
       }
-      if (j.out) fclose(j.out);
+      pvCloseOut(j.out); j.out = nullptr;
       free(j.stripe);
     }
     free(work);
@@ -226,7 +252,7 @@ static std::string pvDecode(const std::string & path, int & outW, int & outH, in
       roomErr = pvRoom(ow, oh);
       if (!roomErr.empty()) return false;
       line = (uint8_t *)malloc(ow);
-      out = fopen(pvCache().c_str(), "wb");
+      out = pvOpenOut();
       if (!line || !out) return false;
       pvHeader(out, ow, oh);
       return true;
@@ -241,7 +267,7 @@ static std::string pvDecode(const std::string & path, int & outW, int & outH, in
     if (!roomErr.empty()) err = roomErr;
     else if (err.empty() && (!line || !out)) err = !out && line ? "Can't write the picture cache." : "Not enough memory to open this picture.";
     outW = ow; outH = oh;
-    if (out) fclose(out);
+    pvCloseOut(out); out = nullptr;
     free(line);
   } else {                                           // BMP
     uint8_t h[54];
@@ -265,7 +291,7 @@ static std::string pvDecode(const std::string & path, int & outW, int & outH, in
         err = pvRoom(ow, oh);
         uint8_t * row = err.empty() ? (uint8_t *)malloc(rowBytes) : nullptr;
         uint8_t * line = err.empty() ? (uint8_t *)malloc(ow) : nullptr;
-        FILE * out = err.empty() ? fopen(pvCache().c_str(), "wb") : nullptr;
+        FILE * out = err.empty() ? pvOpenOut() : nullptr;
         if (!err.empty()) ;
         else if (!row || !line || !out) err = !out && row && line ? "Can't write the picture cache." : "Not enough memory to open this picture.";
         else {
@@ -290,7 +316,7 @@ static std::string pvDecode(const std::string & path, int & outW, int & outH, in
           }
           outW = ow; outH = oh;
         }
-        if (out) fclose(out);
+        pvCloseOut(out); out = nullptr;
         free(row); free(line);
       }
     }
@@ -332,12 +358,17 @@ public:
     else if (fread(hd, 2, 3, f) != 3 || fread(pal, 1, 16, f) != 16) { fclose(f); return; }
     int bpp = hd[2] == 1 || hd[2] == 2 ? hd[2] : 4, per = 8 / bpp, mask = (1 << bpp) - 1;
     int rb = pvRowBytes(w, bpp), db = pvRowBytes(dw, bpp);
+    // Two strip buffers taking turns (and two Bitmaps: the drawing keeps a pointer to its Bitmap). The screen
+    // may still be drawing a strip when waitCompletion() returns, so refilling the same buffer straight away
+    // put rows of the next strip a few lines too high: the broken lines and stray dashes in pictures.
     const int RS = 8;                                // rows per strip
-    uint8_t * strip = (uint8_t *)malloc((size_t)dw * RS + db);
-    if (!strip) { if (f) fclose(f); return; }
-    uint8_t * pk = strip + (size_t)dw * RS;
-    int ya = imax(0, clip.Y1 - y0), yb = imin(dh - 1, clip.Y2 - y0);
-    for (int y = ya; y <= yb; y += RS) {
+    uint8_t * strips = (uint8_t *)malloc((size_t)dw * RS * 2 + db);
+    if (!strips) { if (f) fclose(f); return; }
+    uint8_t * pk = strips + (size_t)dw * RS * 2;
+    Bitmap bms[2];
+    int ya = imax(0, clip.Y1 - y0), yb = imin(dh - 1, clip.Y2 - y0), kk = 0;
+    for (int y = ya; y <= yb; y += RS, kk ^= 1) {
+      uint8_t * strip = strips + (size_t)kk * dw * RS;
       int n = imin(RS, yb - y + 1);
       for (int i = 0; i < n; ++i) {
         uint8_t * o = strip + i * dw;
@@ -346,11 +377,12 @@ public:
         else { fseek(f, PV_HEAD + (long)(y + i) * rb, SEEK_SET); if (fread(pk, 1, db, f) != (size_t)db) { memset(o, 0xFF, dw); continue; } }
         for (int x = 0; x < dw; ++x) o[x] = pal[(src[x / per] >> (8 - bpp - (x % per) * bpp)) & mask];
       }
-      Bitmap bm(dw, n, strip, PixelFormat::RGBA2222);
-      cv->drawBitmap(x0, y0 + y, &bm);
-      cv->waitCompletion();
+      bms[kk] = Bitmap(dw, n, strip, PixelFormat::RGBA2222);
+      cv->drawBitmap(x0, y0 + y, &bms[kk]);
+      cv->waitCompletion();                          // queue empty: the strip before this one is done
     }
-    free(strip);
+    cv->waitCompletion(); vTaskDelay(pdMS_TO_TICKS(25)); cv->waitCompletion();   // the last one too, before its buffer goes
+    free(strips);
     if (f) fclose(f);
   }
   // keep the cache in memory when it's small (a black and white 480 x 320 picture is 19 KB) and there's room
@@ -382,7 +414,7 @@ public:
   PicturesApp() : AppFrame("Pictures", Point(4, 4), Size(632, 452), &inst) {
     int x = cx;
     auto b = [&](const char * t, int w, std::function<void()> f) { auto bt = button(t, x, cy, w, 24); bt->onClick = f; x += w + 4; return bt; };
-    b("Open", 54, [this]() { std::string p = askFile("Open picture", "Open", "", path.empty() ? documentsDir() : dirOf(path)); if (!p.empty()) load(p); });
+    b("Open", 54, [this]() { std::string p = askFile("Open picture", "Open", "", path.empty() ? picturesDir() : dirOf(path)); if (!p.empty()) load(p); });
     b("< Prev", 60, [this]() { step(-1); });
     b("Next >", 60, [this]() { step(1); });
 #ifdef TIDYOS_HTML5
@@ -520,12 +552,12 @@ public:
   uiButton * shuffleBtn;
   void showTab(bool midi) {
     list->setDir(mediaFolder(midi));
-    tabMp3->setText(midi ? "MP3" : "[ MP3 ]"); tabMidi->setText(midi ? "[ MIDI ]" : "MIDI");
+    tabMp3->setText(midi ? "Music" : "[ Music ]"); tabMidi->setText(midi ? "[ MIDI ]" : "MIDI");
     tabMp3->repaint(); tabMidi->repaint();
   }
 
   MusicApp() : AppFrame("Music", nextPos(470, 410), Size(470, 410), &inst) {
-    tabMp3 = button("[ MP3 ]", cx, cy, 80, 24);
+    tabMp3 = button("[ Music ]", cx, cy, 80, 24);
     tabMidi = button("MIDI", cx + 84, cy, 80, 24);
     tabMp3->onClick = [this]() { showTab(false); };
     tabMidi->onClick = [this]() { showTab(true); };
@@ -729,7 +761,7 @@ void musicQuickPause()
   if (!s_qPlaying.empty() && !s_qPaused) { screenMedia("p"); s_qPaused = true; }
 }
 
-// the games' music bar: MP3 / MIDI (play or pause), Next, volume
+// the games' music bar: Music (play or pause: any song, mp3, opus or MIDI), Next, volume
 std::string musicQuickToggle(bool midi)
 {
   if (MusicApp::inst) {
@@ -741,14 +773,12 @@ std::string musicQuickToggle(bool midi)
   if (!screenViewer()) return "Music plays in the web browser.";
   // what the board remembers can be out of date (a new browser page has no music): go by what the page says
   if (!s_qPlaying.empty() && s_qEpoch != screenMediaEpoch()) { s_qPlaying.clear(); s_qPaused = false; }
-  int st, pos, dur; screenMediaState(st, pos, dur);
-  bool same = !s_qPlaying.empty() && isMidiFile(s_qPlaying.c_str()) == midi;
-  if (same && !s_qPaused && st == 1) { screenMedia("p"); s_qPaused = true; return "Music paused."; }
-  if (same && s_qPaused && st == 0)  { screenMedia("r"); s_qPaused = false; return "Music: " + baseName(s_qPlaying); }
-  if (same) { quickPlayFile(s_qPlaying); return "Music: " + baseName(s_qPlaying); }   // it isn't actually playing: start it again
-  std::string p;
-  if (!midi && gSDMounted && (esp_random() & 1)) p = randomSong(SD_MOUNT "/Opus", "", false);   // The Shelf's Music (Opus) shelf too
-  if (p.empty()) p = randomSong(mediaFolder(midi), "", midi);
+  bool same = !s_qPlaying.empty() && s_qMidiBtn == midi;
+  if (same && !s_qPaused) { screenMedia("p"); s_qPaused = true; return "Music paused."; }
+  if (same && s_qPaused)  { screenMedia("r"); s_qPaused = false; return "Music: " + baseName(s_qPlaying); }
+  // Music: any song in the Music folder - mp3, opus, MIDI, mixed; with none there, the card's MIDI folder, then The Shelf's Opus shelf
+  std::string p = midi ? randomSong(mediaFolder(true), "", true) : randomSong(mediaFolder(false), "", false);
+  if (p.empty() && !midi) p = randomSong(mediaFolder(true), "", true);
   if (p.empty() && !midi && gSDMounted) p = randomSong(SD_MOUNT "/Opus", "", false);
   if (p.empty()) return midi ? "No .mid files in the MIDI folder on the card." : "No music in the Music folder on the card.";
   s_qMidiBtn = midi;
@@ -759,9 +789,8 @@ std::string musicQuickToggle(bool midi)
 std::string musicQuickNext()
 {
   if (MusicApp::inst) { auto m = (MusicApp *)MusicApp::inst; m->skip(1); return m->playing.empty() ? "" : "Music: " + baseName(m->playing); }
-  if (s_qPlaying.empty()) return "Press MP3 or MIDI first.";
-  bool m = isMidiFile(s_qPlaying.c_str());
-  std::string n = randomSong(dirOf(s_qPlaying), baseName(s_qPlaying), m, !m);
+  if (s_qPlaying.empty()) return "Press Music first.";
+  std::string n = randomSong(dirOf(s_qPlaying), baseName(s_qPlaying), false);   // any kind, from the same folder
   if (n.empty()) return "No other songs there.";
   if (!quickPlayFile(n)) return NO_ROOM;
   return "Music: " + baseName(n);

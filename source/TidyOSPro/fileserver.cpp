@@ -4,6 +4,7 @@
 #include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <atomic>
 #include "fileserver.h"
 #include "net.h"
 #include "core.h"
@@ -20,13 +21,36 @@ static volatile bool s_media = false;
 static volatile uint32_t s_lastUse = 0;   // media serving switches itself off after 10 idle minutes     // on for the music player / full-colour pictures
 static bool s_listening = false;
 
+static volatile bool s_mdnsRedo = false;
+void netMdnsRefresh() { s_mdnsRedo = true; }   // the hotspot started or stopped: announce the name again
+
+// The board's .local name (http://tidyos-a1b2c3.local). Started once used to be enough on paper, but the
+// name went quiet after the hotspot opened or closed (Wi-Fi mode change) or the board rejoined with a new
+// address, so: (re)start it whenever any of those happened. Cheap to call often. (From TidyOS 3.4.1 / 3.4.2.)
 void netMdnsBegin()
 {
+  // called from the screen loop, the file server's task and printer search: only one at a time may
+  // touch it (two restarting it at once could hang the network)
+  static std::atomic_flag busy = ATOMIC_FLAG_INIT;
+  if (busy.test_and_set()) return;
+  struct Done { std::atomic_flag & f; ~Done() { f.clear(); } } done{busy};
   static bool up = false;
-  if (!up && WiFi.status() == WL_CONNECTED) {
-    up = MDNS.begin(boardHost().c_str());    // http://tidyos-a1b2c3.local
-    if (up) MDNS.addService("http", "tcp", 80);
-  }
+  static uint32_t ip = 0, lastTry = 0;
+  if (WiFi.status() != WL_CONNECTED) return;
+  uint32_t now = (uint32_t)WiFi.localIP();
+  if (!now) return;
+  if (up && now == ip && !s_mdnsRedo) return;
+  if (!up && lastTry && millis() - lastTry < 10000) return;      // failed a moment ago: don't hammer it
+  lastTry = millis();
+  s_mdnsRedo = false;
+  if (up) { MDNS.end(); up = false; delay(20); }
+  std::string host = boardHost();
+  up = MDNS.begin(host.c_str());
+  if (up) {
+    MDNS.addService("http", "tcp", 80);
+    ip = now;
+    Serial.printf("[TidyOS] network name: http://%s.local  (%s)\n", host.c_str(), WiFi.localIP().toString().c_str());
+  } else Serial.println("[TidyOS] network name (.local) didn't start - will try again");
 }
 
 // ---------------------------------------------------------------- the page
@@ -422,7 +446,10 @@ void fileServerSet(bool on)
   if (gSet.fileShare != on) { gSet.fileShare = on; settingsSave(); }
   if (on && !s_taskStarted) {
     s_taskStarted = true;
-    xTaskCreatePinnedToCore(serverTask, "fileweb", 10240, nullptr, 1, nullptr, 0);
+    if (xTaskCreatePinnedToCore(serverTask, "fileweb", 10240, nullptr, 1, nullptr, 0) != pdPASS) {
+      s_taskStarted = false;          // (left "started", it never got another chance until a restart)
+      Serial.printf("[TidyOS] file sharing couldn't start: not enough memory (%uK free, biggest piece %uK)\n", (unsigned)(ramFree() / 1024), (unsigned)(ramBiggest() / 1024));
+    }
   }
 }
 
@@ -449,16 +476,20 @@ void fileServerMedia(bool on)
   if (on) s_lastUse = millis();
   if (on && !s_taskStarted) {
     s_taskStarted = true;
-    xTaskCreatePinnedToCore(serverTask, "fileweb", 10240, nullptr, 1, nullptr, 0);
+    if (xTaskCreatePinnedToCore(serverTask, "fileweb", 10240, nullptr, 1, nullptr, 0) != pdPASS) {
+      s_taskStarted = false;          // (left "started", it never got another chance until a restart)
+      Serial.printf("[TidyOS] file sharing couldn't start: not enough memory (%uK free, biggest piece %uK)\n", (unsigned)(ramFree() / 1024), (unsigned)(ramBiggest() / 1024));
+    }
   }
 }
 
 int fileServerPort() { return FILES_PORT; }
 // starts it (if needed) and waits up to 1.5 s until it's listening, so the browser's first request finds it
-void fileServerMediaReady()
+bool fileServerMediaReady()             // true once it's listening (waits up to 2 s)
 {
   fileServerMedia(true);
-  for (int i = 0; i < 75 && !s_listening && netReachable(); ++i) delay(20);
+  for (int i = 0; i < 100 && !s_listening && s_taskStarted && netReachable(); ++i) delay(20);
+  return s_listening;
 }
 
 std::string fileServerMediaPath(const std::string & file)

@@ -5,15 +5,18 @@
 // ESP32 never needs a TLS connection. (included at the end of apps.cpp)
 
 static portMUX_TYPE s_storeMux = portMUX_INITIALIZER_UNLOCKED;
-static char s_storeReply[1100];
+static char * s_storeReply = nullptr;         // the page's latest answer (borrowed memory, only while one waits)
 static volatile int s_storeVer = 0;
 
 void storeFromPage(const char * t)            // called on the screen server's task
 {
+  char * n = strdup(t), * old;
+  if (!n) return;
   portENTER_CRITICAL(&s_storeMux);
-  strlcpy(s_storeReply, t, sizeof(s_storeReply));
+  old = s_storeReply; s_storeReply = n;
   s_storeVer++;
   portEXIT_CRITICAL(&s_storeMux);
+  free(old);
 }
 
 std::string boardId()
@@ -158,11 +161,13 @@ public:
   void poll() {
     if (busy && millis() - busySince > 60000) { busy = 0; say("No answer from the page - is the browser still open?"); }
     if (s_storeVer == seenVer) return;
-    char r[1100];
+    char * r;
     portENTER_CRITICAL(&s_storeMux);
-    strlcpy(r, s_storeReply, sizeof(r));
+    r = s_storeReply; s_storeReply = nullptr;
     seenVer = s_storeVer;
     portEXIT_CRITICAL(&s_storeMux);
+    if (!r) return;
+    struct Fr { char * q; ~Fr() { free(q); } } fr{ r };
     char op = r[0];
     busy = 0;
     const char * t = strchr(r, '\t');

@@ -109,6 +109,8 @@ std::string flashFolder(const char * name);
 std::string toLatin1(const char * s);       // a UTF-8 name as TidyOS's fonts show it
 bool makeFolder(const std::string & path);    // works on the flash too (no real folders there)
 bool removeFolder(const std::string & path);
+void logStacks();                           // apps.cpp: one log line of each task's least free stack
+std::string picturesDir();                // where Pictures and Doodle open and save
 std::string documentsDir();               // default folder for user documents
 bool  sdTurnOn();                          // mount the card now (and from now on); false if not found
 void  sdTurnOff();                         // unmount it now (and from now on); files go to internal flash

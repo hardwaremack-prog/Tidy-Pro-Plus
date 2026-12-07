@@ -968,11 +968,22 @@ static void handleHttp(WiFiClient c, const std::string & req)
   } else if (p == "/files" || p == "/files/") {
     // the file page (SD card + the board's storage, port 8081): start it for now (it stops by itself after 10 idle
     // minutes unless Wi-Fi sharing is on in Settings) and send the browser there, on the address it used to reach us
-    fileServerMediaReady();
-    char r[200];
-    snprintf(r, sizeof(r), "HTTP/1.0 302 Found\r\nLocation: http://%s:%d/\r\nCache-Control: no-cache\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-             c.localIP().toString().c_str(), fileServerPort());
-    c.print(r);
+    if (fileServerMediaReady()) {
+      char r[200];
+      snprintf(r, sizeof(r), "HTTP/1.0 302 Found\r\nLocation: http://%s:%d/\r\nCache-Control: no-cache\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+               c.localIP().toString().c_str(), fileServerPort());
+      c.print(r);
+    } else {
+      // it couldn't start (short on memory): say so, instead of sending the browser to a page that isn't there
+      char b[420];
+      int n = snprintf(b, sizeof(b), "<!DOCTYPE html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>TidyOS Files</title>"
+                       "<body style='font-family:system-ui;background:#00aaaa;padding:2em'><h2>Files couldn't start</h2>"
+                       "<p>TidyOS is short on memory right now (%u KB free). Close an app, then <a href='/files'>try again</a>.</p>",
+                       (unsigned)(ramFree() / 1024));
+      char h[160];
+      snprintf(h, sizeof(h), "HTTP/1.0 503 Service Unavailable\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", n);
+      c.print(h); c.print(b);
+    }
   } else if (p == "/ping") {                // "is TidyOS here?" from a page that lost it (another network, the hotspot)
     c.print("HTTP/1.0 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
   } else if (p != "/" && p != "/index.html") {
@@ -1154,18 +1165,25 @@ static void apStart()
     }
   }
   delay(100);
-  Serial.printf("[TidyOS] hotspot up on channel %d, free RAM %u\n", WiFi.channel(), (unsigned)ramFree());
-  // First setup (no Wi-Fi saved yet): a sign-in page, so the phone pops TidyOS up by itself.
-  // Otherwise (Switch in Settings > Run TidyOS Hotspot): either the devices treat the hotspot as their network
-  // (the default: 10.1.1.250 always opens), or, as before, no gateway and no DNS so phones keep using cellular.
-  s_captive = !gSet.ssid.length();
-  if (s_captive) {
-    s_dns.setErrorReplyCode(DNSReplyCode::NoError);
-    s_dns.start(53, "*", WiFi.softAPIP());
+  Serial.printf("[TidyOS] hotspot up on channel %d, devices get 10.1.1.%u-%u, free RAM %u\n", WiFi.channel(), leaseStart, leaseStart + 10, (unsigned)ramFree());
+  {
+    // TidyOS's way (since TidyOS 2.7.9): no "captive portal" (no sign-in sheet popping up and vanishing, no
+    // second page fighting the first): hand out NO gateway and NO name server. Phones stay joined, keep their
+    // mobile data for the internet and show TidyOS at http://10.1.1.250, so the desktop page can still fetch
+    // weather, news, web pages and updates.
+    s_captive = false; s_netMode = false;
+    esp_netif_t * apif = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+    if (apif) {
+      esp_netif_dhcps_stop(apif);
+      dhcps_offer_t none = 0;
+      esp_netif_dhcps_option(apif, ESP_NETIF_OP_SET, ESP_NETIF_ROUTER_SOLICITATION_ADDRESS, &none, sizeof(none));
+      esp_netif_dhcps_option(apif, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER, &none, sizeof(none));
+      esp_netif_dhcps_start(apif);
+    }
   }
-  apNetConfig();
   s_ap = true;
   s_apSince = millis();
+  netMdnsRefresh();
   Serial.printf("[TidyOS] setup hotspot \"%s\" (password %s) - open http://%s\n", SCREEN_AP_NAME, SCREEN_AP_PASS, WiFi.softAPIP().toString().c_str());
 }
 
@@ -1182,6 +1200,7 @@ static void apStop()
   s_ap = false;
   delay(200);
   netFixDns();
+  netMdnsRefresh();
   Serial.println("[TidyOS] setup hotspot off - on home Wi-Fi now");
 }
 
@@ -1193,16 +1212,9 @@ static void apManage()
   // no Wi-Fi set up, or it hasn't connected 25 s after start: open the hotspot
   if (!s_ap && !sta && (!gSet.ssid.length() || now > 25000)) apStart();
   if (!s_ap && gSet.hotspot) apStart();                         // "Run TidyOS Hotspot" in Settings
-  {                                                             // devices on the hotspot, no home Wi-Fi: stop searching
-    static uint32_t emptySince = 0;
-    int n = s_ap ? WiFi.softAPgetStationNum() : 0;
-    if (n > 0) emptySince = 0; else if (!emptySince) emptySince = now;
-    // (soon after a device joins: each search for home Wi-Fi hops channels, and a PC or phone still joining gives up)
-    if (s_ap && !sta && n > 0 && gSet.ssid.length() && now - s_apSince > 5000) staPause(true);
-    else if (s_staPaused && (n == 0 && now - emptySince > 30000)) staPause(false);   // all gone for 30 s: look again
-  }
-  // on home Wi-Fi for 2 minutes and nobody uses the hotspot: close it
-  if (s_ap && !gSet.hotspot && sta && s_connSince && now - s_connSince > 300000 && WiFi.softAPgetStationNum() == 0) apStop();
+  // on home Wi-Fi for 30 s and nobody uses the hotspot: close it (it holds memory, and it would sit on the router's
+  // channel; the page already knows where TidyOS went). TidyOS's timing: Pro waited 5 minutes.
+  if (s_ap && !gSet.hotspot && sta && s_connSince && now - s_connSince > 30000 && WiFi.softAPgetStationNum() == 0) apStop();
   // the browser was on the hotspot and its device has left (TidyOS joined the home Wi-Fi and the hotspot
   // moved to the router's channel): let go of that connection now, not after 15 s of queued frames
   if (s_view && s_ap && WiFi.softAPgetStationNum() == 0) {
@@ -1425,7 +1437,7 @@ void screenTrim()            // the Optimize button: let go of what isn't being 
 }
 // "Run TidyOS Hotspot": TidyOS leaves the home Wi-Fi and runs only its own network (devices join it
 // directly). Off again: back to the saved Wi-Fi; the hotspot closes once that's joined.
-void screenHotspotMode() { if (s_ap) apNetConfig(); }
+void screenHotspotMode() { }      // (the hotspot always lets phones keep their own internet now: nothing to change)
 void screenHotspot(bool on)
 {
   gSet.hotspot = on;

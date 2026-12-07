@@ -2122,15 +2122,9 @@ public:
     hotBtn = button(gSet.hotspot ? "Hotspot: ON" : "Run TidyOS Hotspot", cx + 416, y + 19, 170);
     hotBtn->onClick = [this]() {
       if (!gSet.hotspot) {
-        char m[300];
-        snprintf(m, sizeof(m), "TidyOS leaves your Wi-Fi and runs its own. Join \"%s\" (password %s), open 10.1.1.250.\n"
-                 "Reach TidyOS: PCs and phones always open it, but have no internet while joined.\n"
-                 "Keep phone internet: weather and news work, but some phones need mobile data off to open it.",
-                 SCREEN_AP_NAME, SCREEN_AP_PASS);
-        auto r = gApp->messageBox("TidyOS Hotspot", m, "Reach TidyOS", "Keep phone internet", "Cancel", uiMessageBoxIcon::Info);
-        if (r != uiMessageBoxResult::Button1 && r != uiMessageBoxResult::Button2) return;
-        gSet.hotspotCell = r == uiMessageBoxResult::Button2;    // also used when the hotspot starts by itself (home Wi-Fi out of range)
-        screenHotspotMode();
+        char m[200];
+        snprintf(m, sizeof(m), "TidyOS leaves your Wi-Fi and runs its own. Join \"%s\" (password %s), open 10.1.1.250. Phones keep their own internet.", SCREEN_AP_NAME, SCREEN_AP_PASS);
+        if (gApp->messageBox("TidyOS Hotspot", m, "Start", "Cancel", nullptr, uiMessageBoxIcon::Info) != uiMessageBoxResult::Button1) return;
       }
       screenHotspot(!gSet.hotspot);
       settingsSave();
@@ -2999,9 +2993,29 @@ static void dirSize(const std::string & path, uint64_t & bytes, int & files, int
   closedir(d);
 }
 
+// One log line with the least stack each task has had free (bytes), every few minutes: the numbers that
+// say which stacks could safely be made smaller.
+void logStacks()
+{
+  UBaseType_t n = uxTaskGetNumberOfTasks();
+  TaskSnapshot_t * snap = (TaskSnapshot_t *)malloc((n + 4) * sizeof(TaskSnapshot_t));
+  if (!snap) return;
+  UBaseType_t tcb = 0;
+  n = uxTaskGetSnapshotAll(snap, n + 4, &tcb);
+  Serial.print("[TidyOS] stack left:");
+  for (UBaseType_t i = 0; i < n; ++i) {
+    TaskHandle_t h = (TaskHandle_t)snap[i].pxTCB;
+    const char * nm = pcTaskGetName(h);
+    if (!strncmp(nm, "IDLE", 4) || !strncmp(nm, "ipc", 3)) continue;
+    Serial.printf(" %s %u", nm, (unsigned)uxTaskGetStackHighWaterMark(h));
+  }
+  Serial.println();
+  free(snap);
+}
+
 static const char * taskInfo(const char * n)
 {
-  static const char * map[][2] = {
+  static const char * const map[][2] = {
     { "loopTask", "TidyOS desktop and apps" }, { "IDLE", "Idle (free time)" }, { "IDLE0", "Idle core 0" }, { "IDLE1", "Idle core 1" },
     { "nimble_host", "Bluetooth host" }, { "btController", "Bluetooth radio" }, { "ble", "Keyboard/mouse manager" },
     { "cputest0", "CPU test (core 0)" }, { "cputest1", "CPU test (core 1)" }, { "keyrep", "Key repeat" }, { "serkbd", "Serial keyboard" }, { "wifi", "Wi-Fi driver" }, { "tiT", "TCP/IP network" },
@@ -3604,6 +3618,7 @@ public:
   static AppFrame * inst;
   AboutView * view;
   uiLabel * pos;
+  char liveBuf[640];
   AboutApp() : AppFrame("About TidyOS", Point(40, 20), Size(560, 420), &inst) {
     view = new AboutView(this, Point(cx, cy), Size(536, 336));
     int by = cy + 344;
@@ -3614,13 +3629,13 @@ public:
     view->onScroll = [this]() { refresh(); };       // (no timer: redrawing every few seconds made it flash)
   }
   void refresh() {
-    static char b[640];                             // (static: kept off the small UI stack)
+    char * b = liveBuf;                             // (part of the window: kept off the small UI stack, gone when closed)
     char net[64] = "Not on home Wi-Fi.";
     if (WiFi.status() == WL_CONNECTED) { IPAddress ip = WiFi.localIP(); snprintf(net, sizeof(net), "On Wi-Fi at %u.%u.%u.%u, signal %d dBm.", ip[0], ip[1], ip[2], ip[3], (int)WiFi.RSSI()); }
     unsigned long up = (unsigned long)(esp_timer_get_time() / 1000000ULL);
     int64_t t = 0, u = 0; char fl[48] = "";
     if (gFlashMounted && FileBrowser::getFSInfo(DriveType::SPIFFS, 0, &t, &u)) snprintf(fl, sizeof(fl), ", %u KB of its own storage free", (unsigned)((t - u) / 1024));
-    snprintf(b, sizeof(b),
+    snprintf(b, sizeof(liveBuf),
       "TidyOS " TIDYOS_VERSION ", board %s. Chip: %s revision %d, %d cores at %u MHz. Flash chip: %u MB%s. "
       "Memory: %u KB free of %u KB right now, %u KB the lowest it's been. Running %uh %um without a restart. "
       "Screen: %d colours. %s\n",

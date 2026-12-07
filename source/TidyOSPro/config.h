@@ -29,14 +29,18 @@
 // Git-Store: the Cloudflare relay every board uses unless one is typed in (see gitstore/README.md)
 #define TIDYOS_STORE_URL ""
 
-#define TIDYOS_VERSION "3.6.0"
+#define TIDYOS_VERSION "3.6.1"
 
 // Apps left out of every build to make room for the RF tools (build with -DTIDY_BROWSER=1 etc. to put one back)
 #ifndef TIDY_BROWSER
 #define TIDY_BROWSER 0
 #endif
 #ifndef TIDY_PICTURES
+#if defined(TIDY_ALL_APPS) && TIDY_ALL_APPS
+#define TIDY_PICTURES 1     // Pictures is back in the full build (3.6.1); its .cpp is built with -mtext-section-literals
+#else
 #define TIDY_PICTURES 0
+#endif
 #endif
 #ifndef TIDY_HTML_APPS
 #define TIDY_HTML_APPS 0

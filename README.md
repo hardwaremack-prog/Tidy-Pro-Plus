@@ -63,6 +63,23 @@ XIAO ESP32S3, 8 MB (partitions-xiao.csv)
 0x400000  ffat    3.9 MB  the board's file storage
 ```
 
+### 3.6.1: TidyOS's Wi-Fi, games, Pictures, Doodle and Music button
+
+* **The hotspot works the way TidyOS (ESP32) does now.** No router or DNS is handed out, so phones and laptops
+  keep their own internet while they show the desktop at 10.1.1.250; no captive-portal sheet pops up (it used to
+  open a second page that fought the browser for the board). Once the board is on your home Wi-Fi the hotspot
+  closes by itself 30 seconds later, as long as nobody is on it. The Hotspot dialog says the same.
+* **The .local name keeps answering** after the hotspot opens or closes, or the address changes. The Files button
+  says so when file sharing couldn't start, instead of a page that never loads.
+* **Games from TidyOS 3.5.13**: Realm's Hold with save/load, difficulty, ICBMs, the Skarn rebuilding, towers that
+  shoot, and the rest. The games' music bar has one Music button too.
+* **Doodle** saves itself as a PNG (auto save, doodle-N.png in Pictures). **Pictures** is back in the full build,
+  with TidyOS's fixes (draws right, opens in Pictures), along with the newer PNG reader.
+* **The desktop's MP3 button is now Music**: one button for any song, MP3, Opus or MIDI, from the Music folder
+  (then the MIDI folder, then The Shelf's Opus shelf).
+* Small RAM savings from TidyOS (Git-Store's reply and other buffers borrowed only while in use), and a
+  stack report in the log every few minutes.
+
 ### 3.6.0: Heltec V4 MMC (4-bit SD card reader) in the flasher
 
 * **New board in the flasher: Heltec V4 MMC**, a V4 with a 4-bit SD/MMC card reader (CLK 40, CMD 41, D0 42,

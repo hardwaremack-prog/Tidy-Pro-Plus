@@ -471,6 +471,7 @@ public:
   uiLabel  * saved;
   std::string path;
   bool dirty = false;
+  uint32_t changedAt = 0;
 
   DoodleApp() : AppFrame("Doodle", Point(24, 14), Size(592, 418), &inst) {
     if (fileSize(doodleWork().c_str()) != BMP_HDR + DROW * DH) doodleBlank(doodleWork());
@@ -492,8 +493,11 @@ public:
       tools[i]->onClick = [this, i]() { cvs->tool = i; refresh(); };
     }
     cvs = new DoodleCanvas(this, Point(cx + 88, cy + 32));
-    cvs->onChanged = [this]() { markSaved(false); };
+    cvs->onChanged = [this]() { markSaved(false); changedAt = millis(); };
     setTitle("Doodle - Untitled");
+    // auto save: a couple of seconds after you stop drawing, the picture is saved as a .png in Pictures
+    onTimer = [this](uiTimerHandle) { if (dirty && millis() - changedAt > 2500) autoSave(); };
+    startTimer(1000);
     refresh();
   }
 
@@ -511,11 +515,33 @@ public:
 
   void markSaved(bool s) { if (dirty == !s) return; dirty = !s; setSavedLight(saved, s); }
 
+  // before New / Open / closing: it's saved for you (as a .png); only a failed save asks
   bool askSave() {
-    if (!dirty) return true;
-    auto r = gApp->messageBox("Doodle", "Save your picture first?", "Save", "Don't save", "Cancel", uiMessageBoxIcon::Question);
-    if (r == uiMessageBoxResult::Button1) return save();
-    return r == uiMessageBoxResult::Button2;
+    if (!dirty || autoSave()) return true;
+    auto r = gApp->messageBox("Doodle", "The picture couldn't be saved (storage full?). Lose it?", "Lose it", "Cancel", nullptr, uiMessageBoxIcon::Warning);
+    return r == uiMessageBoxResult::Button1;
+  }
+
+  // saves without asking, always as .png: a new picture gets the next free doodle-N.png in Pictures,
+  // and one opened from a .bmp is saved beside it with the same name as .png
+  bool autoSave() {
+    if (path.empty()) {
+      std::string dir = picturesDir();
+      for (int n = 1; n < 1000; ++n) {
+        std::string p = fitFlashName(dir + "/doodle-" + std::to_string(n) + ".png");
+        if (fileSize(p.c_str()) <= 0) { path = p; break; }
+      }
+      if (path.empty()) return false;
+      setTitle(("Doodle - " + baseName(path)).c_str());
+    } else if (strcasecmp(fileExt(path.c_str()), "png") != 0) {
+      std::string p = path.substr(0, path.size() - strlen(fileExt(path.c_str()))) + "png";
+      path = fitFlashName(p);
+      setTitle(("Doodle - " + baseName(path)).c_str());
+    }
+    std::string e = bmpToPNG(doodleWork().c_str(), path.c_str());
+    if (!e.empty()) { changedAt = millis() + 30000; return false; }    // (don't retry every second)
+    markSaved(true);
+    return true;
   }
 
   bool copyTo(const std::string & dst) {
@@ -528,21 +554,16 @@ public:
 
   bool save() {
     if (path.empty()) return saveAs();
-    if (!strcasecmp(fileExt(path.c_str()), "png")) {           // PNG: a few KB instead of 19 KB
-      std::string e = bmpToPNG(doodleWork().c_str(), path.c_str());
-      if (!e.empty()) { gApp->messageBox("Doodle", ("Could not save the picture: " + e).c_str(), "OK", nullptr, nullptr, uiMessageBoxIcon::Error); return false; }
-      markSaved(true);
-      return true;
-    }
-    if (!copyTo(path)) { gApp->messageBox("Doodle", "Could not save the picture.", "OK", nullptr, nullptr, uiMessageBoxIcon::Error); return false; }
-    markSaved(true);
-    return true;
+    if (autoSave()) return true;                               // always a .png: a few KB instead of 19 KB
+    gApp->messageBox("Doodle", "Could not save the picture (storage full?).", "OK", nullptr, nullptr, uiMessageBoxIcon::Error);
+    return false;
   }
 
   bool saveAs() {
-    std::string p = askFile("Save picture (.png, or .bmp)", "Save", path.empty() ? "doodle.png" : baseName(path).c_str(), path.empty() ? documentsDir() : dirOf(path));
+    std::string p = askFile("Save picture as (.png)", "Save", path.empty() ? "doodle.png" : baseName(path).c_str(), path.empty() ? picturesDir() : dirOf(path));
     if (p.empty()) return false;
-    if (strcasecmp(fileExt(p.c_str()), "bmp") != 0 && strcasecmp(fileExt(p.c_str()), "png") != 0) p += ".png";
+    if (!strcasecmp(fileExt(p.c_str()), "bmp")) p = p.substr(0, p.size() - 3) + "png";
+    else if (strcasecmp(fileExt(p.c_str()), "png") != 0) p += ".png";
     p = fitFlashName(p);
     path = p;
     setTitle(("Doodle - " + baseName(p)).c_str());
@@ -551,7 +572,7 @@ public:
 
   void openPic() {
     if (!askSave()) return;
-    std::string p = askFile("Open picture (.png or .bmp)", "Open", "", path.empty() ? documentsDir() : dirOf(path));
+    std::string p = askFile("Open picture (.png or .bmp)", "Open", "", path.empty() ? picturesDir() : dirOf(path));
     if (!p.empty()) loadPic(p);
   }
   // a .png: dark pixels become ink (cropped or padded to 480 x 320)
