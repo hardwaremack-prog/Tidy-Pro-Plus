@@ -152,7 +152,7 @@ static void doSweep()
     }
     avg[c] = (float)(sum / each); pk[c] = m; busyN[c] = b; nS[c] = each; lin[c] = l;
     work += esp_timer_get_time() - w0;           // (includes time taken by other tasks mid-channel; counted below)
-    if ((c & 15) == 15) vTaskDelay(1);           // let Wi-Fi and the desktop in
+    if ((c & 15) == 15) vTaskDelay(2);           // let Wi-Fi, the desktop and the file sharing in
   }
   if (s_want != Mode::Sweep) return;
   // noise floor: mean of the quietest quarter of channels
@@ -493,7 +493,15 @@ bool begin()
   gSpec->noiseFloor = -110;
   // priority 2, the same as the desktop streaming to the browser ("screen"): the two share core 0 a tick at a
   // time. At 1 the sweep only ran when the screen task was idle, and a sweep took ~1.4 s instead of ~0.4 s.
-  if (s_ok) xTaskCreatePinnedToCore(radioTask, "rf", 10240, nullptr, 2, &s_task, 0);
+  if (s_ok) {
+    xTaskCreatePinnedToCore(radioTask, "rf", 10240, nullptr, 2, &s_task, 0);
+    // The sweep keeps core 0 busy on purpose, handing it over a tick at a time. In a room full of 900 MHz meters
+    // the desktop stream (same core, same priority) is busy too, and between them core 0's idle task could go
+    // 5 s without a turn: the task watchdog then restarted the board in the middle of Band Watch. The idle
+    // task isn't watched on core 0 any more (a stuck task still shows up: the desktop stops answering and the
+    // stack report in the log names it).
+    disableCore0WDT();
+  }
   return s_ok;
 }
 

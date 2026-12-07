@@ -63,6 +63,13 @@ XIAO ESP32S3, 8 MB (partitions-xiao.csv)
 0x400000  ffat    3.9 MB  the board's file storage
 ```
 
+### 3.6.5: Band Watch no longer restarts the board in a busy room
+
+* In a room full of 900 MHz meters, Band Watch could restart the board. The band sweep keeps one of the
+  board's two cores busy on purpose, and with that much to draw the desktop stream was busy on the same core
+  too: the core's idle task went 5 s without a turn and the task watchdog restarted the board. That watchdog
+  no longer watches core 0's idle task, and the sweep gives other tasks a slightly longer turn.
+
 ### 3.6.4: The hotspot is steady away from home again
 
 * **Away from home Wi-Fi (work, the car), the hotspot works properly again.** 3.6.1 took out the rule that stops
