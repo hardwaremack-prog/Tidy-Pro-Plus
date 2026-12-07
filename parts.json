@@ -16,27 +16,27 @@
       "menu": {
         "path": "firmware/parts/v4/menu.bin",
         "offset": 65536,
-        "size": 372736,
+        "size": 409600,
         "slot": 458752
       },
       "tidyos": {
         "path": "firmware/tidyos-pro-v4.bin",
         "offset": 524288,
-        "size": 2388752,
+        "size": 2424496,
         "slot": 3145728,
-        "appList": 960024
+        "appList": 968912
       },
       "tidyosFull": {
         "path": "firmware/tidyos-pro-v4-full.bin",
         "offset": 524288,
-        "size": 2693312,
+        "size": 2728880,
         "slot": 3145728,
-        "appList": 1137432
+        "appList": 1146336
       },
       "shelf": {
         "path": "firmware/parts/v4/shelf.bin",
         "offset": 3670016,
-        "size": 1523712,
+        "size": 1531904,
         "slot": 2097152
       },
       "www": {
@@ -67,25 +67,70 @@
       "tidyos": {
         "path": "firmware/tidyos-pro-v4-r8.bin",
         "offset": 524288,
-        "size": 2389168,
+        "size": 2389872,
         "slot": 3145728,
-        "appList": 959888
+        "appList": 960096
       },
       "tidyosFull": {
         "path": "firmware/tidyos-pro-v4-r8-full.bin",
         "offset": 524288,
-        "size": 2693616,
+        "size": 2694320,
         "slot": 3145728,
-        "appList": 1137296
+        "appList": 1137504
       },
       "shelf": {
         "path": "firmware/parts/v4-r8/shelf.bin",
         "offset": 3670016,
-        "size": 1495040,
+        "size": 1503232,
         "slot": 2097152
       },
       "www": {
         "path": "firmware/parts/v4-r8/www.bin",
+        "offset": 5767168,
+        "size": 2097152,
+        "slot": 2097152
+      }
+    },
+    "v4-mmc": {
+      "flash": 16777216,
+      "boot": {
+        "path": "firmware/pro-v4-mmc-boot.bin",
+        "offset": 0,
+        "size": 36864
+      },
+      "bootTidyOnly": {
+        "path": "firmware/pro-v4-mmc-boot-tidyonly.bin",
+        "offset": 0,
+        "size": 36864
+      },
+      "menu": {
+        "path": "firmware/parts/v4-mmc/menu.bin",
+        "offset": 65536,
+        "size": 409600,
+        "slot": 458752
+      },
+      "tidyos": {
+        "path": "firmware/tidyos-pro-v4.bin",
+        "offset": 524288,
+        "size": 2424496,
+        "slot": 3145728,
+        "appList": 968912
+      },
+      "tidyosFull": {
+        "path": "firmware/tidyos-pro-v4-full.bin",
+        "offset": 524288,
+        "size": 2728880,
+        "slot": 3145728,
+        "appList": 1146336
+      },
+      "shelf": {
+        "path": "firmware/parts/v4-mmc/shelf.bin",
+        "offset": 3670016,
+        "size": 1552384,
+        "slot": 2097152
+      },
+      "www": {
+        "path": "firmware/parts/v4-mmc/www.bin",
         "offset": 5767168,
         "size": 2097152,
         "slot": 2097152
@@ -107,16 +152,16 @@
       "tidyos": {
         "path": "firmware/tidyos-pro-v3.bin",
         "offset": 524288,
-        "size": 2379632,
+        "size": 2380336,
         "slot": 3145728,
-        "appList": 958448
+        "appList": 958656
       },
       "tidyosFull": {
         "path": "firmware/tidyos-pro-v3-full.bin",
         "offset": 524288,
-        "size": 2684112,
+        "size": 2684816,
         "slot": 3145728,
-        "appList": 1135864
+        "appList": 1136072
       }
     },
     "xiao": {
@@ -135,16 +180,16 @@
       "tidyos": {
         "path": "firmware/tidyos-pro-xiao.bin",
         "offset": 524288,
-        "size": 2559744,
+        "size": 2560448,
         "slot": 3670016,
-        "appList": 975196
+        "appList": 975404
       },
       "tidyosFull": {
         "path": "firmware/tidyos-pro-xiao-full.bin",
         "offset": 524288,
-        "size": 2864352,
+        "size": 2865072,
         "slot": 3670016,
-        "appList": 1152600
+        "appList": 1152808
       }
     }
   },
@@ -360,7 +405,8 @@
       "kb": 1
     }
   ],
-  "version": "3.5.4",
-  "shelfVersion": "1.20.0",
+  "version": "3.6.0",
+  "shelfVersion": "1.21.6",
+  "shelfVersionMmc": "1.21.6",
   "built": "2026-12-06"
 }

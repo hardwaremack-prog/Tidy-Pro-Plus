@@ -1,0 +1,20 @@
+{
+  "name": "TidyOS Pro for Heltec V4 MMC + The Shelf (dual boot)",
+  "version": "3.6.0",
+  "new_install_prompt_erase": true,
+  "builds": [
+    {
+      "chipFamily": "ESP32-S3",
+      "parts": [
+        {
+          "path": "firmware/pro-v4-mmc-boot.bin",
+          "offset": 0
+        },
+        {
+          "path": "firmware/pro-v4-mmc-dual-main.bin",
+          "offset": 57344
+        }
+      ]
+    }
+  ]
+}
