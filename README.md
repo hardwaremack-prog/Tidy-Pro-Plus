@@ -63,6 +63,12 @@ XIAO ESP32S3, 8 MB (partitions-xiao.csv)
 0x400000  ffat    3.9 MB  the board's file storage
 ```
 
+### 3.6.6: The stock line shows above the news again (Pro panel)
+
+* On the Pro desktop panel the field readings filled the space, so the stock line never had room and stayed
+  hidden. The panel now makes room for it: the Kp graph's caption goes first, then (only if needed, and never
+  while there's a real weather alert) the "Alerts: none" line.
+
 ### 3.6.5: Band Watch no longer restarts the board in a busy room
 
 * In a room full of 900 MHz meters, Band Watch could restart the board. The band sweep keeps one of the

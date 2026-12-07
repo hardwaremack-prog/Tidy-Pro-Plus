@@ -465,8 +465,8 @@ void deskSnapshot(DeskSnap & d)
   d.unread = msgUnreadTotal() + comsUnread();
 }
 
-static int drawFieldPanel(Canvas * cv, Rect r, int x, int y)
-{
+static int drawFieldPanel(Canvas * cv, Rect r, int x, int y, int bottom)
+{   // (bottom: where the news and stock lines start; it gives up the Kp caption, then the alerts line, to fit)
   char b[96];
   const RGB888 red = gColors >= 8 ? themePal(6) : T.text, green = gColors >= 8 ? themePal(7) : T.accent, cyan = gColors >= 8 ? themePal(5) : T.accent;
   int colW = (PANEL_W - 30) / 2, gw = colW - 4, gh = 24;
@@ -541,14 +541,16 @@ static int drawFieldPanel(Canvas * cv, Rect r, int x, int y)
   y += 14;
   drawMini(cv, x, y, GW, 16, s_fKp, 0, 90, kp10 >= 50 ? red : T.accent, true, 50, red);
   cv->setPenColor(T.text); cv->setBrushColor(T.win);
-  {                                                         // what the graph is
+  bool caption = y + 63 <= bottom, alerts = y + 48 <= bottom || s_fAlertN > 0;   // (a real alert beats the stock line)
+  if (caption) {                                            // what the graph is
     std::string lab = "Kp, last 4 days. Over the red line (5): storm, HF fades";
     while (lab.size() > 8 && cv->textExtent(&FONT_std_12, lab.c_str()) > GW) lab.pop_back();
     cv->drawText(&FONT_std_12, x, y + 18, lab.c_str());
   }
-  y += 33;
+  y += caption ? 33 : 18;
   // row 4: NWS alerts
-  if (s_fAlertN == -1) cv->drawText(&FONT_std_12, x, y, "Alerts: looking them up...");
+  if (!alerts) y -= 15;                                     // (no room: left out)
+  else if (s_fAlertN == -1) cv->drawText(&FONT_std_12, x, y, "Alerts: looking them up...");
   else if (s_fAlertN == -2) cv->drawText(&FONT_std_12, x, y, "Alerts: NWS not reachable (US only)");
   else if (s_fAlertN == 0) cv->drawText(&FONT_std_12, x, y, "Alerts: none from the National Weather Service");
   else for (int i = 0; i < s_fAlertN && i < 1; ++i) {            // one line: the first alert (+ how many more)
@@ -904,7 +906,7 @@ static void drawDeskPanel(Canvas * cv)
   }
   if (!gSet.tidyPanel) {
     // ---- the Pro panel: field conditions, then the news (and stocks, when there's room) just above the map
-    y = drawFieldPanel(cv, r, x, y);
+    y = drawFieldPanel(cv, r, x, y, r.Y2 - 143 - (s_newsCount ? 17 : 0) - (s_stkCount ? 17 : 0) - 2);
     cv->setPenColor(T.text); cv->setBrushColor(T.win);
     int ny = r.Y2 - 143;                                     // the news line's top
     if (s_newsCount) { s_newsT.rect = Rect(r.X1 + 1, ny, r.X2 - 1, ny + 16); drawTicker(cv, s_newsT); }
