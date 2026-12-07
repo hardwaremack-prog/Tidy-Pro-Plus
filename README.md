@@ -63,6 +63,13 @@ XIAO ESP32S3, 8 MB (partitions-xiao.csv)
 0x400000  ffat    3.9 MB  the board's file storage
 ```
 
+### 3.5.4: two pages no longer take turns
+
+* When a second page opens TidyOS (an iPhone's Wi-Fi sign-in sheet plus Safari, say), the first one is told it was
+  taken over and stops ("TidyOS was opened in another browser", with a button to take it back). That message
+  starts with the same number as the screen updates, so the page never saw it: both pages kept reconnecting and
+  taking the board from each other every second.
+
 ### 3.5.3: the desktop page stays connected on the V4
 
 * 3.5.0 brought over TidyOS's low-memory guard, which let go of the browser whenever screen data was waiting and

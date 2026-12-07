@@ -121,6 +121,7 @@ function connect(){
     else if(bpp==2){for(var x=0;x<160;x++){var b=d[o+x];px[p++]=pal[b>>6];px[p++]=pal[b>>4&3];px[p++]=pal[b>>2&3];px[p++]=pal[b&3];}}
     else{for(var k=0;k<80;k++){var q=o+k*3,v=d[q]|d[q+1]<<8|d[q+2]<<16;for(var i=0;i<8;i++)px[p++]=pal[v>>(21-3*i)&7];}}}
    dirty=true;}
+  else if(d[0]==3&&d.length==1){kicked=true;show('TidyOS was opened in another browser.',true);}   // (before the row pieces, which also start with 3: this one was never seen, so two pages took turns)
   else if(d[0]==3){var cnt=d[1]|d[2]<<8,o=3;
    for(var sg=0;sg<cnt;sg++){var y=d[o]|d[o+1]<<8,a=d[o+2],len=d[o+3];o+=4;var oe=o+len;
     if(bpp==1){var p=y*640+a*8;for(;o<oe;o++){var b=d[o];for(var i=7;i>=0;i--)px[p++]=pal[b>>i&1];}}
@@ -129,7 +130,6 @@ function connect(){
    dirty=true;}
   else if(d[0]==8){var t=new TextDecoder().decode(d.subarray(1)).split('\n');ver=t[0];upBase=parseInt(t[1])||0;upAt=Date.now();if(t[2]){try{localStorage.tidyHost=t[2];}catch(e){}}goStop();}
   else if(d[0]==9)media(new TextDecoder().decode(d.subarray(1)));
-  else if(d[0]==3){kicked=true;show('TidyOS was opened in another browser.',true);}
   else if(d[0]==7){var t=new TextDecoder().decode(d.subarray(1)).split('\n');
    if(!t[1]){var o=null;try{o=JSON.parse(localStorage.tidyHome||'null');}catch(e){}   // still joining: only where it's going (keep a known address)
     home={ssid:t[0],ip:o&&o.ssid==t[0]?o.ip:'',host:t[2]||''};try{localStorage.tidyHome=JSON.stringify(home);}catch(e){}if(!home.ip)home=null;return;}
