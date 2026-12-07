@@ -22,16 +22,16 @@
       "tidyos": {
         "path": "firmware/tidyos-pro-v4.bin",
         "offset": 524288,
-        "size": 2425696,
+        "size": 2436656,
         "slot": 3145728,
-        "appList": 971416
+        "appList": 976196
       },
       "tidyosFull": {
         "path": "firmware/tidyos-pro-v4-full.bin",
         "offset": 524288,
-        "size": 2757584,
+        "size": 2768864,
         "slot": 3145728,
-        "appList": 1153472
+        "appList": 1158252
       },
       "shelf": {
         "path": "firmware/parts/v4/shelf.bin",
@@ -67,16 +67,16 @@
       "tidyos": {
         "path": "firmware/tidyos-pro-v4-r8.bin",
         "offset": 524288,
-        "size": 2390992,
+        "size": 2401952,
         "slot": 3145728,
-        "appList": 962600
+        "appList": 967376
       },
       "tidyosFull": {
         "path": "firmware/tidyos-pro-v4-r8-full.bin",
         "offset": 524288,
-        "size": 2723072,
+        "size": 2734336,
         "slot": 3145728,
-        "appList": 1144640
+        "appList": 1149420
       },
       "shelf": {
         "path": "firmware/parts/v4-r8/shelf.bin",
@@ -112,16 +112,16 @@
       "tidyos": {
         "path": "firmware/tidyos-pro-v4.bin",
         "offset": 524288,
-        "size": 2425696,
+        "size": 2436656,
         "slot": 3145728,
-        "appList": 971416
+        "appList": 976196
       },
       "tidyosFull": {
         "path": "firmware/tidyos-pro-v4-full.bin",
         "offset": 524288,
-        "size": 2757584,
+        "size": 2768864,
         "slot": 3145728,
-        "appList": 1153472
+        "appList": 1158252
       },
       "shelf": {
         "path": "firmware/parts/v4-mmc/shelf.bin",
@@ -152,16 +152,16 @@
       "tidyos": {
         "path": "firmware/tidyos-pro-v3.bin",
         "offset": 524288,
-        "size": 2381424,
+        "size": 2392416,
         "slot": 3145728,
-        "appList": 961156
+        "appList": 965932
       },
       "tidyosFull": {
         "path": "firmware/tidyos-pro-v3-full.bin",
         "offset": 524288,
-        "size": 2713568,
+        "size": 2724752,
         "slot": 3145728,
-        "appList": 1143220
+        "appList": 1148000
       }
     },
     "xiao": {
@@ -180,16 +180,16 @@
       "tidyos": {
         "path": "firmware/tidyos-pro-xiao.bin",
         "offset": 524288,
-        "size": 2561536,
+        "size": 2572816,
         "slot": 3670016,
-        "appList": 977900
+        "appList": 982680
       },
       "tidyosFull": {
         "path": "firmware/tidyos-pro-xiao-full.bin",
         "offset": 524288,
-        "size": 2893872,
+        "size": 2905056,
         "slot": 3670016,
-        "appList": 1159948
+        "appList": 1164740
       }
     }
   },
@@ -412,8 +412,8 @@
       "kb": 1
     }
   ],
-  "version": "3.6.1",
+  "version": "3.6.2",
   "shelfVersion": "1.21.6",
   "shelfVersionMmc": "1.21.6",
-  "built": "2026-12-06"
+  "built": "2026-12-07"
 }

@@ -1,10 +1,10 @@
 {
   "name": "TidyOS Pro for Seeed XIAO ESP32S3",
-  "version": "3.6.1",
+  "version": "3.6.2",
   "tidyos": {
-    "version": "3.6.1",
+    "version": "3.6.2",
     "app": "firmware/tidyos-pro-xiao-full.bin",
-    "size": 2893872,
-    "sha256": "6912327cf06783ba0b0aabb89285516858d48df1b3457e83e4581f636b0ce179"
+    "size": 2905056,
+    "sha256": "df75af06282f003cb4b3886c7ebfbc4ab96408720c1bab195a9d1407fca73cd8"
   }
 }
