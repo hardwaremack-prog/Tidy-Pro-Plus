@@ -66,6 +66,7 @@ struct Settings {
 #endif
   bool newsOn = true;     // the news headlines on the desktop panel
   bool cpuGraph = true;   // the CPU history box by the clock
+  bool tidyPanel = false; // the desktop's right-hand panel: TidyOS's (world time, affirmation, stocks, System Info) or Pro's (field conditions)
   bool shotFlash = false; // screenshots to the board's storage even with the SD card in
   bool tidyBands = false; // Tidy: shade every other row
   bool hotspot = false;   // keep the TidyOS hotspot running (devices join TidyOS directly)

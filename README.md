@@ -63,6 +63,24 @@ XIAO ESP32S3, 8 MB (partitions-xiao.csv)
 0x400000  ffat    3.9 MB  the board's file storage
 ```
 
+### 3.6.2: Music starts right away, minimize has room, stocks, TidyOS panel switch, 4 colours
+
+* **Music starts when you press it.** On an iPhone, iPad or Mac (Safari) a song could wait for your next tap
+  before it played: Safari only lets a player start by itself after a tap has started it once. The first tap now
+  starts the player (and the MIDI sound engine) with a moment of silence, so every song after that starts
+  straight away.
+* **The taskbar just says "Ram" and "Flash"** (free memory and the board's free flash), so minimized windows
+  have room on it again: the long "RAM + PSRAM + SD free" text used to take the space their buttons go in.
+* **Stock prices are back**, in their own line under the news (Anthropic, Nvidia, AMD, Apple, the S&P 500 and
+  more, every 5 minutes). Click the NEWS or STOCKS tag to run that line backwards (remembered).
+* **Switches > Desktop panel: TidyOS or Pro.** Pro (the default) keeps the field conditions, HF bands and the news
+  and stocks above the map. TidyOS shows TidyOS's panel: world times, the daily affirmation, news, stocks and the
+  System Info box (uptime, CPU, Ram and Flash bars, network).
+* **4 colours is a choice again.** Settings' Colours button (and the start-up screen's) goes Auto, 4, 8, black &
+  white. Auto picks 8 on a V4 and black & white on a V3, so 4 couldn't be picked before.
+* The 900 MHz Coms mesh sends without a busy wait: a long message is over a second on the air, and the radio
+  used to hold up the rest of that core (the messages task, file sharing) while it went.
+
 ### 3.6.1: TidyOS's Wi-Fi, games, Pictures, Doodle and Music button
 
 * **The hotspot works the way TidyOS (ESP32) does now.** No router or DNS is handed out, so phones and laptops

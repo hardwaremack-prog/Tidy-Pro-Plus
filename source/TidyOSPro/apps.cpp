@@ -2189,7 +2189,7 @@ public:
     dstCb->setChecked(gSet.dst);
     label("Daylight saving", cx + 208, y + 22, 110, 18);
     colorsBtn = button("", cx + 330, y + 19, 256);
-    colorsBtn->onClick = [this]() { colors = colors == 2 ? 0 : 2; showColors(); };   // Auto (4 colours) or black & white: 8 no longer fit
+    colorsBtn->onClick = [this]() { colors = colors == 0 ? 4 : colors == 4 ? 8 : colors == 8 ? 2 : 0; showColors(); };   // Auto -> 4 -> 8 -> black & white
     showColors();
 
     y += 50;
@@ -2241,6 +2241,7 @@ public:
   void showColors() {
     char b[64];
     if (colors == 0) snprintf(b, sizeof(b), "Colours: Auto (now %d)", gColors);
+    else if (colors == 4) snprintf(b, sizeof(b), "Colours: 4, more free memory (now %d)", gColors);
     else if (colors == 2) snprintf(b, sizeof(b), "Colours: black & white (now %d)", gColors);
     else snprintf(b, sizeof(b), "Colours: %d (now %d)", colors, gColors);
     colorsBtn->setText(b);
@@ -3972,35 +3973,37 @@ void openPing()
 void oledBegin();     // oled.h (built into core.cpp)
 void oledStop();
 void deskNewsSet(bool on);   // desk_panel.h
+void deskPanelRefresh();
 
 class SwitchesApp : public AppFrame {
 public:
   static AppFrame * inst;
-  uiButton * sw[6];
-  uiLabel  * note[6];
+  static const int N = 7;
+  uiButton * sw[N];
+  uiLabel  * note[N];
   uiLabel  * sdInfo, * mem;
 
   SwitchesApp() : AppFrame("Switches", Point(110, 4), Size(420, 452), &inst) {
 #if defined(TIDYOS_XIAO)
-    static const char * names[6] = { "SD card", "Wireless mesh", "VGA monitor", "OLED screen", "OLED sleep", "CPU graph" };   // (no LED or GPS header)
+    static const char * names[N] = { "SD card", "Wireless mesh", "VGA monitor", "OLED screen", "OLED sleep", "CPU graph", "Desktop panel" };   // (no LED or GPS header)
 #elif defined(TIDYOS_V3)
-    static const char * names[6] = { "SD card", "Wireless mesh", "Status light", "OLED screen", "OLED sleep", "CPU graph" };   // (a V3 has no GPS header)
+    static const char * names[N] = { "SD card", "Wireless mesh", "Status light", "OLED screen", "OLED sleep", "CPU graph", "Desktop panel" };   // (a V3 has no GPS header)
 #else
-    static const char * names[6] = { "SD card", "Wireless mesh", "Status light", "GPS module", "OLED sleep", "CPU graph" };
+    static const char * names[N] = { "SD card", "Wireless mesh", "Status light", "GPS module", "OLED sleep", "CPU graph", "Desktop panel" };
 #endif
-    for (int i = 0; i < 6; ++i) {
-      int y = cy + 4 + i * 64;
+    for (int i = 0; i < N; ++i) {
+      int y = cy + 4 + i * 56;
       auto l = label(names[i], cx + 4, y + 8, 150, 24);
       l->labelStyle().textFont = &FONT_std_18;
       sw[i] = button("", cx + 250, y, 150, 38);
       sw[i]->buttonStyle().textFont = &FONT_std_18;
       sw[i]->onClick = [this, i]() { flip(i); };
-      note[i] = label("", cx + 4, y + 42, 400, 18);
+      note[i] = label("", cx + 4, y + 40, 400, 15);
       note[i]->labelStyle().textFont = &FONT_std_12;
     }
-    sdInfo = label("", cx + 4, cy + 4 + 56, 240, 18);   // (left of the next row's button)
+    sdInfo = label("", cx + 100, cy + 4 + 13, 145, 15);   // (beside "SD card")   // (left of the next row's button)
     sdInfo->labelStyle().textFont = &FONT_std_12;
-    mem = label("", cx + 4, cy + 4 + 6 * 64, 400, 18);
+    mem = label("", cx + 4, cy + 4 + N * 56, 400, 18);
     mem->labelStyle().textFont = &FONT_std_12;
     refresh();
     startTimer(1000);
@@ -4047,10 +4050,14 @@ public:
     } else if (i == 4) {
       gSet.oledSleep = !gSet.oledSleep;
       settingsSave();
-    } else {
+    } else if (i == 5) {
       gSet.cpuGraph = !gSet.cpuGraph;           // the CPU history box by the clock
       settingsSave();
       storageChanged();                          // (repaints the taskbar)
+    } else {
+      gSet.tidyPanel = !gSet.tidyPanel;         // the desktop's right-hand panel: TidyOS's or Pro's
+      settingsSave();
+      deskPanelRefresh();
     }
     refresh();
   }
@@ -4069,12 +4076,12 @@ public:
       int64_t total = 0, used = 0;
       FileBrowser::getFSInfo(DriveType::SDCard, 0, &total, &used);
       char b[120];
-      snprintf(b, sizeof(b), "%s free of %s  -  wiring %s", kb(total - used).c_str(), kb(total).c_str(), gSDWiring);
-      set(note[0], "Documents and TidyOS data are on the card. Uses ~15 KB of memory.");
+      snprintf(b, sizeof(b), "%s free of %s", kb(total - used).c_str(), kb(total).c_str());
+      set(note[0], std::string("Documents are on the card (wiring ") + gSDWiring + "). Uses ~15 KB of memory.");
       set(sdInfo, b);
     } else {
       set(note[0], "Off: files go to internal storage. Saves ~15 KB of memory.");
-      set(sdInfo, "Files already on the card stay there for next time.");
+      set(sdInfo, "");
     }
     show(1, gSet.meshOn, "ON", "OFF");
     if (gSet.meshOn && !msgStarted()) set(note[1], "Starts once Wi-Fi is up (home or the TidyOS hotspot). Coms boards nearby.");
@@ -4098,6 +4105,8 @@ public:
     set(note[4], gSet.oledSleep ? "The board's screen goes off after 5 min (not while music plays). PRG wakes it." : "Off: the board's screen stays on (dims after 30 min).");
     show(5, gSet.cpuGraph, "ON", "OFF");
     set(note[5], gSet.cpuGraph ? "The last 40 s of CPU use, by the clock. Click it for Task Manager." : "Off: no CPU box by the clock.");
+    show(6, gSet.tidyPanel, "TidyOS", "Pro");
+    set(note[6], gSet.tidyPanel ? "TidyOS's: world time, affirmation, news, stocks, System Info." : "Pro's: field conditions, HF bands, news and stocks above the map.");
     char b[80];
     snprintf(b, sizeof(b), "Free memory now: %u KB   (switches are remembered)", (unsigned)(ramFree() / 1024));
     set(mem, b);

@@ -321,7 +321,14 @@ static void doMesh()
 #ifdef HAS_FEM
         digitalWrite(FEM_CPS, HIGH); digitalWrite(FEM_CTX, HIGH);   // front end to transmit (V4.2 / V4.3)
 #endif
-        if (s_radio->transmit(t.data(), t.size()) == RADIOLIB_ERR_NONE) s_meshSent++;
+        // sent without RadioLib's busy wait: a long Coms message takes over a second on the air, and spinning
+        // that long held up everything else on this core (the messages task, file sharing, the hotspot)
+        if (s_radio->startTransmit(t.data(), t.size()) == RADIOLIB_ERR_NONE) {
+          uint32_t limit = s_radio->getTimeOnAir(t.size()) / 1000 * 3 / 2 + 300, t0 = millis();
+          while (digitalRead(LORA_DIO1) == LOW && millis() - t0 < limit) vTaskDelay(pdMS_TO_TICKS(5));
+          if (digitalRead(LORA_DIO1) == HIGH) s_meshSent++;
+          s_radio->finishTransmit();
+        }
 #ifdef HAS_FEM
         digitalWrite(FEM_CPS, LOW); digitalWrite(FEM_CTX, LOW);
 #endif

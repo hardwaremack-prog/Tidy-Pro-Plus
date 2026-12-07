@@ -33,6 +33,11 @@ void deskWeatherFromPage(const char * t)
 // news headlines, also from the page (NPR, or BBC News as a fallback)
 static char s_news[6][120];
 static int s_newsCount = 0;
+static volatile int s_newsVer = 0;          // changes whenever the headlines do
+// stock prices, also from the page (Anthropic, Nvidia and friends): "ANT 97.17 +1.20%"
+static char s_stk[12][44];                  // (a quote is at most 40 letters)
+static int s_stkCount = 0;
+static volatile int s_stkVer = 0;
 
 // temperatures every 3 hours over the last 4 days, for the little graph
 static int8_t s_temps[40];
@@ -65,7 +70,17 @@ void deskNewsFromPage(const char * t)
     snprintf(s_news[s_newsCount++], sizeof(s_news[0]), "%.*s", (int)n, t);
     t = e ? e + 1 : t + n;
   }
+  s_newsVer++;
   s_wxVer++;
+}
+void deskPanelRefresh() { s_wxVer++; }       // (the Switches app changed which panel shows)
+// the News switch: off clears the headlines and prices (the panel closes up); on asks the page for them again
+void deskNewsSet(bool on)
+{
+  if (!on) { s_newsCount = 0; s_stkCount = 0; s_newsVer++; s_stkVer++; s_wxVer++; }
+#ifdef TIDYOS_HTML5
+  else screenMedia("w");
+#endif
 }
 
 
@@ -560,80 +575,208 @@ static int drawFieldPanel(Canvas * cv, Rect r, int x, int y)
 }
 #endif
 
-// ---- rolling news headlines (Pro): one line above the map with every headline in turn, moving smoothly a
-// couple of pixels at a time. The desktop's
-// timer moves them on and repaints just this strip, so the rest of the panel isn't redrawn.
-struct Ticker { int pos = 0, px = 0; };              // the letter at the left edge, and how far it has slid out
-static Ticker s_tick[2];
-static bool s_newsRev = false;                       // the NEWS button: headlines run the other way
-static Rect s_newsTag;
-static Rect newsTickerRect() { Rect r = deskPanelRect(); return Rect(r.X1 + 1, r.Y2 - 142, r.X2 - 1, r.Y2 - 127); }
-static std::string newsTickerText(int line)
+// ---- the news and stock lines: every item in one loop ("item   |   item   |   ..."), gliding 2 pixels every
+// 100 ms without stopping, round and round. The tag (NEWS / STOCKS) shows the direction; tapping it turns the
+// flow round right where it is (remembered).
+struct Ticker {
+  const char * fwd, * back, * pref;           // tag text each way, and where the direction is remembered
+  const char * items; int stride; int * count; volatile int * ver;   // item h is items + h * stride
+  Rect rect = Rect(0, 0, -1, -1);
+  bool rev = false, loaded = false;
+  std::string str;                            // the loop: all items with separators
+  std::vector<uint8_t> w;                     // each letter's width (worked out once per set of items)
+  std::vector<uint8_t> head;                  // which item each letter belongs to (the dots under the tag)
+  int built = -1, idx = 0, px = 0;            // the version the loop was built from; the letter at the left edge
+  Ticker(const char * f, const char * b, const char * p, const char * it, int st, int * n, volatile int * v)
+    : fwd(f), back(b), pref(p), items(it), stride(st), count(n), ver(v) {}
+  const char * tag() const { return rev ? back : fwd; }
+};
+void deskStocksFromPage(const char * t)
 {
-  std::string t;
-  if (line != 0) return t;                                    // one line, every headline in turn
-  for (int i = 0; i < s_newsCount; ++i) { t += s_news[i]; t += "   +++   "; }
-  return t;
+  s_stkCount = 0;
+  if (gSet.newsOn) while (*t && s_stkCount < 12) {
+    const char * e = strchr(t, '\n');
+    size_t n = e ? (size_t)(e - t) : strlen(t);
+    if (n) snprintf(s_stk[s_stkCount++], sizeof(s_stk[0]), "%.*s", (int)(n < 40 ? n : 40), t);
+    t = e ? e + 1 : t + n;
+  }
+  s_stkVer++;
+  s_wxVer++;
 }
-static void drawNewsTicker(Canvas * cv)
+static Ticker s_newsT("< NEWS", "NEWS >", "newsrev", &s_news[0][0], sizeof(s_news[0]), &s_newsCount, &s_newsVer);
+static Ticker s_stkT("< STOCKS", "STOCKS >", "stockrev", &s_stk[0][0], sizeof(s_stk[0]), &s_stkCount, &s_stkVer);
+static int tickTextX(Canvas * cv, Ticker & t) { return t.rect.X1 + 9 + cv->textExtent(&FONT_std_12, "< STOCKS") + 12; }
+static void tickBuild(Canvas * cv, Ticker & t)
 {
-  Rect k = newsTickerRect();
+  if (t.built == *t.ver) return;
+  t.built = *t.ver;
+  t.str.clear(); t.w.clear(); t.head.clear();
+  static const char * SEP = "   |   ";
+  for (int h = 0; h < *t.count; ++h) {
+    std::string part = std::string(t.items + h * t.stride) + SEP;
+    for (char c : part) {
+      char cs[2] = { c, 0 };
+      t.str += c;
+      t.w.push_back((uint8_t)imax(1, cv->textExtent(&FONT_std_12, cs)));
+      t.head.push_back((uint8_t)h);
+    }
+  }
+  t.idx = 0; t.px = 0;
+}
+static void drawTicker(Canvas * cv, Ticker & t)
+{
+  Rect k = t.rect;
+  if (k.X2 <= k.X1) return;
   const fabgl::FontInfo * f = &FONT_std_12;
   cv->setBrushColor(T.win);
   cv->fillRectangle(k.X1, k.Y1, k.X2, k.Y2);
-  if (!s_newsCount) return;
-  const char * tag = s_newsRev ? "NEWS >" : "< NEWS";     // a button: click it to run the headlines the other way
-  int x0 = k.X1 + 9, tw = cv->textExtent(f, tag), xs = x0 + tw + 8, xe = k.X2 - 8;
-  for (int line = 0; line < 2; ++line) {
-    std::string t = newsTickerText(line);
-    if (t.empty()) continue;
-    int n = (int)t.size(), y = k.Y1 + 2 + line * 15;
-    Ticker & tk = s_tick[line];
-    if (tk.pos >= n) { tk.pos = 0; tk.px = 0; }
-    std::string vis;                                          // from the left-edge letter on, wrapping round, until past the right edge
-    for (int i = 0; i < n * 2 && (int)vis.size() < 200; ++i) {
-      vis += t[(tk.pos + i) % n];
-      if (xs - tk.px + cv->textExtent(f, vis.c_str()) > k.X2) { vis.pop_back(); break; }   // (never past the panel's edge)
-    }
-    cv->setPenColor(T.text); cv->setBrushColor(T.win);
-    cv->drawText(f, xs - tk.px, y, vis.c_str());
-  }
-  cv->setBrushColor(T.win);                                   // tidy edges: the letter sliding out on the left, the one coming in on the right
+  if (!*t.count) return;
+  tickBuild(cv, t);
+  int n = t.str.size();
+  if (!n) return;
+  if (t.idx >= n) { t.idx = 0; t.px = 0; }
+  int xs = tickTextX(cv, t), xe = k.X2 - 8, y = k.Y1 + 2;
+  std::string vis;                                  // from the left-edge letter round the loop to the right edge
+  int w = -t.px;
+  for (int i = t.idx, c = 0; c < n && xs + w < xe; ++c, i = (i + 1) % n) { vis += t.str[i]; w += t.w[i]; }
+  cv->setPenColor(T.text); cv->setBrushColor(T.win);
+  cv->drawText(f, xs - t.px, y, vis.c_str());
+  cv->setBrushColor(T.win);                         // tidy edges: letters sliding in and out
   cv->fillRectangle(k.X1, k.Y1, xs - 1, k.Y2);
   cv->fillRectangle(xe + 1, k.Y1, k.X2, k.Y2);
-  cv->setBrushColor(T.accent); cv->setPenColor(T.win);        // the NEWS tag
+  int x0 = k.X1 + 9, tw = cv->textExtent(f, t.tag());      // the tag
+  cv->setBrushColor(T.accent); cv->setPenColor(T.accentText);
   cv->fillRectangle(x0 - 3, k.Y1 + 1, x0 + tw + 2, k.Y2 - 1);
-  s_newsTag = Rect(x0 - 3, k.Y1, x0 + tw + 2, k.Y2);
-  cv->drawText(f, x0, k.Y1 + (k.height() - (int)f->height) / 2, tag);
+  cv->drawText(f, x0, k.Y1 + 2, t.tag());
   cv->setBrushColor(T.win); cv->setPenColor(T.text);
-}
-static void newsTickerStep(Canvas * cv)
-{
-  const fabgl::FontInfo * f = &FONT_std_12;
-  for (int line = 0; line < 2; ++line) {
-    std::string t = newsTickerText(line);
-    int n = (int)t.size();
-    if (!n) continue;
-    Ticker & tk = s_tick[line];
-    if (tk.pos >= n) tk.pos = 0;
-    if (s_newsRev) {                                          // backwards: the text slides right, letters come in on the left
-      tk.px -= 2;
-      while (tk.px < 0) {
-        tk.pos = (tk.pos + n - 1) % n;
-        char c[2] = { t[tk.pos], 0 };
-        tk.px += cv->textExtent(f, c);
-      }
-      continue;
-    }
-    tk.px += 2;                                               // 2 px every 100 ms: about 20 px a second
-    for (;;) {
-      char c[2] = { t[tk.pos], 0 };
-      int w = cv->textExtent(f, c);
-      if (tk.px < w) break;
-      tk.px -= w; tk.pos = (tk.pos + 1) % n;
-    }
+  int cur = t.head[t.idx], step = *t.count > 8 ? 4 : 6;
+  for (int i = 0; i < *t.count; ++i) {              // little dots under the tag: the item at the left edge
+    int dx = x0 + i * step - 1;
+    if (i == cur) cv->fillRectangle(dx, k.Y2 - 1, dx + step - 3, k.Y2); else cv->drawLine(dx, k.Y2, dx + step - 3, k.Y2);
   }
 }
+static Rect tickerTagRect(Canvas * cv, Ticker & t)
+{
+  if (t.rect.X2 <= t.rect.X1) return Rect(0, 0, -1, -1);
+  int x0 = t.rect.X1 + 9;
+  return Rect(x0 - 3, t.rect.Y1, x0 + cv->textExtent(&FONT_std_12, t.tag()) + 2, t.rect.Y2);
+}
+static void tickerTurn(Ticker & t)
+{
+  t.rev = !t.rev;                                   // the flow turns round where it is
+  s_prefs.putBool(t.pref, t.rev);
+}
+// every 100 ms; true when the line moved and needs redrawing
+static bool tickerStep(Canvas * cv, Ticker & t)
+{
+  if (!t.loaded) { t.loaded = true; t.rev = s_prefs.getBool(t.pref, false); }
+  if (!*t.count || t.rect.X2 <= t.rect.X1) return false;
+  tickBuild(cv, t);
+  int n = t.str.size();
+  if (!n) return false;
+  if (t.idx >= n) { t.idx = 0; t.px = 0; }
+  if (!t.rev) {                                     // gliding left
+    t.px += 2;
+    while (t.px >= t.w[t.idx]) { t.px -= t.w[t.idx]; t.idx = (t.idx + 1) % n; }
+  } else {                                          // gliding right
+    t.px -= 2;
+    while (t.px < 0) { t.idx = (t.idx + n - 1) % n; t.px += t.w[t.idx]; }
+  }
+  return true;
+}
+// both lines together: the area they cover (for repaints)
+static Rect newsTickerRect()
+{
+  Rect a = s_newsT.rect, b = s_stkT.rect;
+  if (b.X2 <= b.X1) return a;
+  if (a.X2 <= a.X1) return b;
+  return Rect(imin(a.X1, b.X1), imin(a.Y1, b.Y1), imax(a.X2, b.X2), imax(a.Y2, b.Y2));
+}
+static void drawNewsTicker(Canvas * cv) { drawTicker(cv, s_newsT); drawTicker(cv, s_stkT); }
+
+#ifdef TIDYOS_HTML5
+// a little resource box under the news: uptime, memory, network, storage (as many rows as fit above the map)
+static void drawDeskStats(Canvas * cv, int x, int y, int xr, int yMax)
+{
+  // compact: the heading shares its line with uptime and CPU, and memory / storage are little bar graphs
+  // side by side, so it all fits in the room above the map
+  const fabgl::FontInfo * f = &FONT_std_12;
+  const int LH = 14;
+  if (y + LH + 4 > yMax) return;
+  cv->setPenColor(T.text);
+  cv->drawLine(x, y, xr, y);
+  y += 3;
+  cv->setBrushColor(T.win);
+  char v[96];
+  // 1: System Info:  up 2m  240 MHz  browser on
+  unsigned long up = (unsigned long)(esp_timer_get_time() / 1000000ULL);
+  unsigned d = up / 86400, h = up / 3600 % 24, m = up / 60 % 60;
+  char ut[24];
+  if (d) snprintf(ut, sizeof(ut), "%ud %uh", d, h); else if (h) snprintf(ut, sizeof(ut), "%uh %um", h, m); else snprintf(ut, sizeof(ut), "%um", m);
+  cv->setPenColor(T.accent); cv->drawText(f, x, y, "System Info:");
+  y += LH;
+  if (y + LH > yMax) return;
+  // UpTime: 2m   CPU 240 MHz   browser on
+  cv->setPenColor(T.accent); cv->drawText(f, x, y, "UpTime:");
+  int tx = x + cv->textExtent(f, "UpTime:") + 6;
+  snprintf(v, sizeof(v), "%s   CPU %u MHz   %s", ut, (unsigned)getCpuFrequencyMhz(), screenViewer() ? "browser on" : "no browser");
+  if (tx + cv->textExtent(f, v) > xr) snprintf(v, sizeof(v), "%s   CPU %u MHz", ut, (unsigned)getCpuFrequencyMhz());
+  cv->setPenColor(T.text); cv->drawText(f, tx, y, v);
+  y += LH;
+  // a key, a little bar (how full) and what's free
+  auto gauge = [&](int gx, int gw, const char * k, int64_t used, int64_t total, const char * freeTxt) {
+    cv->setBrushColor(T.win);
+    cv->setPenColor(T.accent); cv->drawText(f, gx, y, k);
+    int bx = gx + cv->textExtent(f, k) + 4, bw = 40, by = y + 3, bh = 8;
+    cv->setPenColor(T.text); cv->drawRectangle(bx, by, bx + bw - 1, by + bh - 1);
+    int fill = total > 0 ? (int)((bw - 2) * (used > total ? total : used) / total) : 0;
+    if (fill > 0) { cv->setBrushColor(used * 10 > total * 9 ? T.text : T.accent); cv->fillRectangle(bx + 1, by + 1, bx + fill, by + bh - 2); }
+    cv->setBrushColor(T.win); cv->setPenColor(T.text);
+    std::string t = freeTxt;
+    int maxW = gx + gw - (bx + bw + 4);
+    while (t.size() > 2 && cv->textExtent(f, t.c_str()) > maxW) t.resize(t.size() - 1);
+    cv->drawText(f, bx + bw + 4, y, t.c_str());
+  };
+  auto sz = [](int64_t b, char * o, size_t n) {
+    if (b >= 1000000000LL) snprintf(o, n, "%.1fG", b / 1e9); else if (b >= 1000000LL) snprintf(o, n, "%.0fM", b / 1e6); else snprintf(o, n, "%uK", (unsigned)(b / 1024));
+  };
+  // storage, looked at once a minute: the board's flash and the SD card
+  static int64_t flT = 0, flU = 0, sdT = 0, sdU = 0; static uint32_t stAt = 0; static bool stSD = false;
+  if (!stAt || millis() - stAt > 60000 || stSD != gSDMounted) {
+    stAt = millis() | 1; stSD = gSDMounted; flT = flU = sdT = sdU = 0;
+    int64_t t = 0, u = 0;
+    if (internalFSInfo(t, u)) { flT = t; flU = u; }
+    t = u = 0;
+    if (gSDMounted && fabgl::FileBrowser::getFSInfo(fabgl::DriveType::SDCard, 0, &t, &u)) { sdT = t; sdU = u; }
+  }
+  if (y + LH > yMax) return;
+  // 2: Ram [###  ] 24K free     Flash [##   ] 300K free
+  int half = (xr - x) / 2;
+  size_t rt = heap_caps_get_total_size(MALLOC_CAP_INTERNAL), rf = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);   // (the board's own RAM, as on the taskbar)
+  char a[16], b[40];
+  snprintf(b, sizeof(b), "%uK free", (unsigned)(rf / 1024));
+  gauge(x, half - 6, "Ram", (int64_t)(rt - rf), (int64_t)rt, b);
+  if (flT > 0) { sz(flT - flU, a, sizeof(a)); snprintf(b, sizeof(b), "%s free", a); gauge(x + half, half, "Flash", flU, flT, b); }
+  else if (sdT > 0) { sz(sdT - sdU, a, sizeof(a)); snprintf(b, sizeof(b), "%s free", a); gauge(x + half, half, "SD", sdU, sdT, b); }
+  y += LH;
+  if (y + LH > yMax) return;
+  // 3: the Wi-Fi it's on (signal, address), else the hotspot
+  cv->setBrushColor(T.win);
+  if (WiFi.status() == WL_CONNECTED) {
+    IPAddress ip = WiFi.localIP();
+    int rs = WiFi.RSSI();
+    const char * q = rs > -60 ? "strong" : rs > -72 ? "good" : rs > -82 ? "weak" : "poor";
+    snprintf(v, sizeof(v), "%u.%u.%u.%u  %d dBm %s", ip[0], ip[1], ip[2], ip[3], rs, q);
+  } else if (screenApOn()) snprintf(v, sizeof(v), "Hotspot 10.1.1.250 (%d joined)", (int)WiFi.softAPgetStationNum());
+  else snprintf(v, sizeof(v), "Not connected");
+  cv->setPenColor(T.accent); cv->drawText(f, x, y, "Net");
+  cv->setPenColor(T.text); cv->drawText(f, x + cv->textExtent(f, "Flash") + 6, y, v);
+  y += LH;
+  if (y + LH > yMax) return;
+  // 4 (if there's room): the SD card, when the flash bar took the slot above
+  if (flT > 0 && sdT > 0) { sz(sdT - sdU, a, sizeof(a)); char c2[24]; snprintf(c2, sizeof(c2), "%s free", a); gauge(x, half - 6, "SD", sdU, sdT, c2); }
+}
+#endif
 
 static void drawDeskPanel(Canvas * cv)
 {
@@ -759,72 +902,87 @@ static void drawDeskPanel(Canvas * cv)
 #endif
     y += 42;
   }
-#ifdef TIDYOS_PRO
-  y = drawFieldPanel(cv, r, x, y);
-  cv->setPenColor(T.text); cv->setBrushColor(T.win);
-  if (s_newsCount) drawNewsTicker(cv);                       // rolling headlines, just above the map
-  else cv->drawText(&FONT_std_12, x, r.Y2 - 140, "Grey line (HF propagation): day / night now");
-#else
-  // world times
-  cv->drawLine(x, y - 2, r.X2 - 10, y - 2);
-  y += 4;
-  static const char * Z[3][2] = { { "Moscow", "MSK-3" }, { "Los Angeles", "PST8PDT,M3.2.0,M11.1.0" }, { "Tokyo", "JST-9" } };
-  for (int i = 0; i < 3; ++i) {
-    struct tm w; zoneTime(Z[i][1], now, w);
-    cv->drawText(&FONT_std_14, x, y, Z[i][0]);
-    snprintf(b, sizeof(b), "%d:%02d %s  %.3s", w.tm_hour % 12 == 0 ? 12 : w.tm_hour % 12, w.tm_min, w.tm_hour < 12 ? "AM" : "PM", DAY[w.tm_wday % 7]);
-    int tw = cv->textExtent(&FONT_std_14, b);
-    int tempW = cv->textExtent(&FONT_std_14, "-00\xB0");               // the temperature column on the right
-    cv->drawText(&FONT_std_14, r.X2 - 12 - tempW - 12 - tw, y, b);
-    if (s_cityHave) {
-      char tb[12]; snprintf(tb, sizeof(tb), "%d\xB0", s_cityT[i]);
-      cv->drawText(&FONT_std_14, r.X2 - 12 - cv->textExtent(&FONT_std_14, tb), y, tb);
-    }
-    y += 19;
-  }
-  // affirmation of the day, word-wrapped
-  y += 4;
-  cv->drawLine(x, y - 4, r.X2 - 10, y - 4);
-  if (s_affDay != t.tm_yday) { s_affDay = t.tm_yday; s_affShown = 1; }
-  s_affBtn = Rect(r.X2 - 40, y - 1, r.X2 - 10, y + 15);                     // the >> button
-  cv->setBrushColor(T.face);
-  cv->fillRectangle(s_affBtn.X1, s_affBtn.Y1, s_affBtn.X2, s_affBtn.Y2);
-  cv->setPenColor(T.text);
-  cv->drawRectangle(s_affBtn.X1, s_affBtn.Y1, s_affBtn.X2, s_affBtn.Y2);
-  cv->setBrushColor(T.face);
-  cv->drawText(&FONT_std_12, s_affBtn.X1 + 8, s_affBtn.Y1 + 1, ">>");
-  cv->setBrushColor(T.win);
-  int base = (t.tm_yday + t.tm_year) % NAFFIRM;
-  for (int k = 0; k < s_affShown; ++k) {
-    std::string a = AFFIRM[(base + k) % NAFFIRM];
-    const fabgl::FontInfo * af = s_affShown == 1 ? &FONT_std_14 : &FONT_std_12;
-    int lh = s_affShown == 1 ? 18 : 14;
-    int maxW = PANEL_W - 22 - (k == 0 ? 36 : 0), lines = 0, maxLines = s_affShown == 1 ? 3 : 2;
-    while (!a.empty() && lines < maxLines) {
-      size_t cut = a.size();
-      while (cv->textExtent(af, a.substr(0, cut).c_str()) > maxW) { size_t sp = a.rfind(' ', cut - 1); if (sp == std::string::npos || sp == 0) break; cut = sp; }
-      cv->drawText(af, x, y, a.substr(0, cut).c_str());
-      a = cut < a.size() ? a.substr(cut + 1) : "";
-      y += lh; ++lines; maxW = PANEL_W - 22;
-    }
-    y += 3;
-  }
-  // news: one line each
-  if (s_newsCount) {
+  if (!gSet.tidyPanel) {
+    // ---- the Pro panel: field conditions, then the news (and stocks, when there's room) just above the map
+    y = drawFieldPanel(cv, r, x, y);
+    cv->setPenColor(T.text); cv->setBrushColor(T.win);
+    int ny = r.Y2 - 143;                                     // the news line's top
+    if (s_newsCount) { s_newsT.rect = Rect(r.X1 + 1, ny, r.X2 - 1, ny + 16); drawTicker(cv, s_newsT); }
+    else s_newsT.rect = Rect(0, 0, -1, -1);
+    int sy = s_newsCount ? ny - 17 : ny;
+    if (s_stkCount && y <= sy - 2) { s_stkT.rect = Rect(r.X1 + 1, sy, r.X2 - 1, sy + 16); drawTicker(cv, s_stkT); }
+    else s_stkT.rect = Rect(0, 0, -1, -1);
+    if (!s_newsCount && !s_stkCount) cv->drawText(&FONT_std_12, x, r.Y2 - 140, "Grey line (HF propagation): day / night now");
+  } else {
+    // ---- the TidyOS panel (the Switches app's "Desktop panel"): world times, the affirmation, news and
+    // stock lines, and the System Info box
     cv->drawLine(x, y - 2, r.X2 - 10, y - 2);
     y += 2;
-    for (int i = 0; i < s_newsCount && y + 14 < r.Y2 - 128; ++i) {       // as many as fit above the map
-      std::string h = s_news[i];
-      int maxW = PANEL_W - 22;
-      if (cv->textExtent(&FONT_std_12, h.c_str()) > maxW) {
-        while (h.size() > 4 && cv->textExtent(&FONT_std_12, (h + "...").c_str()) > maxW) h.pop_back();
-        h += "...";
+    cv->setPenColor(T.accent);
+    cv->drawText(&FONT_std_12, x, y, "World Time:");
+    cv->setPenColor(T.text);
+    y += 15;
+    static const char * Z[3][2] = { { "Moscow", "MSK-3" }, { "Los Angeles", "PST8PDT,M3.2.0,M11.1.0" }, { "Tokyo", "JST-9" } };
+    for (int i = 0; i < 3; ++i) {
+      struct tm w; zoneTime(Z[i][1], now, w);
+      cv->drawText(&FONT_std_14, x, y, Z[i][0]);
+      snprintf(b, sizeof(b), "%d:%02d %s  %.3s", w.tm_hour % 12 == 0 ? 12 : w.tm_hour % 12, w.tm_min, w.tm_hour < 12 ? "AM" : "PM", DAY[w.tm_wday % 7]);
+      int tw = cv->textExtent(&FONT_std_14, b);
+      int tempW = cv->textExtent(&FONT_std_14, "-00\xB0");               // the temperature column on the right
+      cv->drawText(&FONT_std_14, r.X2 - 12 - tempW - 12 - tw, y, b);
+      if (s_cityHave) {
+        char tb[12]; snprintf(tb, sizeof(tb), "%d\xB0", s_cityT[i]);
+        cv->drawText(&FONT_std_14, r.X2 - 12 - cv->textExtent(&FONT_std_14, tb), y, tb);
       }
-      cv->drawText(&FONT_std_12, x, y, h.c_str());
-      y += 15;
+      y += 19;
     }
-  }
+    // affirmation of the day, word-wrapped
+    y += 4;
+    cv->drawLine(x, y - 4, r.X2 - 10, y - 4);
+    if (s_affDay != t.tm_yday) { s_affDay = t.tm_yday; s_affShown = 1; }
+    s_affBtn = Rect(r.X2 - 40, y - 1, r.X2 - 10, y + 15);                     // the >> button
+    cv->setBrushColor(T.face);
+    cv->fillRectangle(s_affBtn.X1, s_affBtn.Y1, s_affBtn.X2, s_affBtn.Y2);
+    cv->setPenColor(T.text);
+    cv->drawRectangle(s_affBtn.X1, s_affBtn.Y1, s_affBtn.X2, s_affBtn.Y2);
+    cv->setBrushColor(T.face);
+    cv->drawText(&FONT_std_12, s_affBtn.X1 + 8, s_affBtn.Y1 + 1, ">>");
+    cv->setBrushColor(T.win);
+    cv->setPenColor(T.accent);
+    cv->drawText(&FONT_std_12, x, y + 1, "Daily affirmation:");
+    cv->setPenColor(T.text);
+    y += 16;
+    int base = (t.tm_yday + t.tm_year) % NAFFIRM;
+    for (int k = 0; k < s_affShown; ++k) {
+      std::string a = AFFIRM[(base + k) % NAFFIRM];
+      const fabgl::FontInfo * af = s_affShown == 1 ? &FONT_std_14 : &FONT_std_12;
+      int lh = s_affShown == 1 ? 18 : 14;
+      int maxW = PANEL_W - 22, lines = 0, maxLines = s_affShown == 1 ? 3 : 2;
+      while (!a.empty() && lines < maxLines) {
+        size_t cut = a.size();
+        while (cv->textExtent(af, a.substr(0, cut).c_str()) > maxW) { size_t sp = a.rfind(' ', cut - 1); if (sp == std::string::npos || sp == 0) break; cut = sp; }
+        cv->drawText(af, x, y, a.substr(0, cut).c_str());
+        a = cut < a.size() ? a.substr(cut + 1) : "";
+        y += lh; ++lines; maxW = PANEL_W - 22;
+      }
+      y += 3;
+    }
+    // news and stocks: one line each, gliding along (the desktop's timer moves them and redraws just that strip)
+    if (s_newsCount || s_stkCount) cv->drawLine(x, y - 2, r.X2 - 10, y - 2);
+    if (s_newsCount && y + 17 < r.Y2 - 127) {
+      s_newsT.rect = Rect(r.X1 + 1, y + 1, r.X2 - 1, y + 17);
+      drawTicker(cv, s_newsT);
+      y += 18;
+    } else s_newsT.rect = Rect(0, 0, -1, -1);
+    if (s_stkCount && y + 17 < r.Y2 - 127) {
+      s_stkT.rect = Rect(r.X1 + 1, y + 1, r.X2 - 1, y + 17);
+      drawTicker(cv, s_stkT);
+      y += 18;
+    } else s_stkT.rect = Rect(0, 0, -1, -1);
+#ifdef TIDYOS_HTML5
+    drawDeskStats(cv, x, (s_newsCount || s_stkCount) ? y + 3 : y, r.X2 - 10, r.Y2 - 128);
 #endif
+  }
   // the map sits at the bottom
   drawWorldMap(cv, r.X1 + (PANEL_W - 288) / 2, r.Y2 - 124, now);
 }

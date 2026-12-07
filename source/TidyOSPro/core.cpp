@@ -69,6 +69,7 @@ void settingsLoad()
   gSet.ledOn     = s_prefs.getBool("led", false);
   gSet.newsOn    = s_prefs.getBool("newson", true);
   gSet.cpuGraph  = s_prefs.getBool("cpugraph", true);
+  gSet.tidyPanel = s_prefs.getBool("tidypanel", false);
   gSet.shotFlash = s_prefs.getBool("shotflash", false);
   gSet.shelfOn   = s_prefs.getBool("shelf", false);
   gSet.gpsOn     = s_prefs.getBool("gps", true);
@@ -113,6 +114,7 @@ void settingsSave()
   s_prefs.putBool("led", gSet.ledOn);
   s_prefs.putBool("newson", gSet.newsOn);
   s_prefs.putBool("cpugraph", gSet.cpuGraph);
+  s_prefs.putBool("tidypanel", gSet.tidyPanel);
   s_prefs.putBool("shotflash", gSet.shotFlash);
   s_prefs.putBool("shelf", gSet.shelfOn);
   s_prefs.putBool("gps", gSet.gpsOn);
@@ -954,10 +956,15 @@ public:
 #ifdef TIDYOS_HTML5
           if (!showingHint()) {                                     // the panel's music buttons: MP3, volume - / +
             auto in = [&](const Rect & q) { return q.X2 > q.X1 && mx >= q.X1 && mx <= q.X2 && my >= q.Y1 && my <= q.Y2; };
-            if (in(s_newsTag)) {                                     // the NEWS button: headlines the other way
-              s_newsRev = !s_newsRev;
-              repaint(newsTickerRect());
-              break;
+            {                                                         // the NEWS / STOCKS tag: turn that line around
+              Ticker * hit = nullptr;
+              for (Ticker * tk : { &s_newsT, &s_stkT }) if (in(tickerTagRect(canvas(), *tk))) hit = tk;
+              if (hit) {
+                tickerTurn(*hit);
+                deskNote(hit == &s_stkT ? "Stocks" : "News", hit->rev ? "Scrolling right (backwards)" : "Scrolling left (normal)");
+                repaint(deskPanelRect());
+                break;
+              }
             }
             int what = in(s_mp3Btn) ? 0 : in(s_volDnBtn) ? 1 : in(s_volUpBtn) ? 2 : in(s_nextBtn) ? 3 : -1;
             if (what >= 0) {
@@ -1062,7 +1069,10 @@ public:
           if (ns != m_lastSec) { m_lastSec = ns; repaint(Rect(imax(0, s_clockX - 4 - (gSet.cpuGraph ? CPU_HIST + 12 : 0)), SCREEN_H - BAR_H, SCREEN_W - 1, SCREEN_H - 1)); }   // the seconds tick every second
         }
 #ifdef TIDYOS_PRO
-        if (s_newsCount && !showingHint() && !tickerCovered()) { newsTickerStep(canvas()); repaint(newsTickerRect()); }   // rolling headlines, every 100 ms
+        if ((s_newsCount || s_stkCount) && !showingHint() && !tickerCovered()) {   // the news and stock lines, every 100 ms
+          bool a = tickerStep(canvas(), s_newsT), b = tickerStep(canvas(), s_stkT);
+          if (a || b) repaint(newsTickerRect());
+        }
         // (not while a window is over it: drawing it unseen 10 times a second took drawing time and browser
         // bandwidth from the window in front, a game most of all)
 #endif
@@ -1194,26 +1204,22 @@ private:
     if (!notice.empty()) snprintf(b, sizeof(b), "%s", notice.substr(0, 40).c_str());
 #ifdef TIDYOS_HTML5
     else {                                                                    // (you're looking at it in the browser)
-      // RAM figures every 20 s (they jump about); free storage every 5 s (the bar is redrawn every 5 s)
-      static size_t ps = 0, in = 0; static uint32_t ramAt = 0;
-      if (!ramAt || millis() - ramAt >= 20000) { ramAt = millis() | 1; ps = heap_caps_get_free_size(MALLOC_CAP_SPIRAM); in = heap_caps_get_free_size(MALLOC_CAP_INTERNAL); }
-      // free storage: the SD card when it's on, otherwise TidyOS's own flash area
-      static char st[28] = ""; static uint32_t stAt = 0;
+      // just "Ram" and "Flash" (3.6.2), short so minimized windows have room on the bar. RAM every 20 s (it jumps
+      // about), the board's free flash every 5 s (the bar is redrawn every 5 s)
+      static size_t in = 0; static uint32_t ramAt = 0;
+      if (!ramAt || millis() - ramAt >= 20000) { ramAt = millis() | 1; in = heap_caps_get_free_size(MALLOC_CAP_INTERNAL); }
+      static char st[20] = ""; static uint32_t stAt = 0;
       if (gStorageChanged) { gStorageChanged = false; stAt = 0; st[0] = 0; }
       if (!st[0] || millis() - stAt >= 4900) {
         stAt = millis();
-        int64_t fb = 0; bool onSd = false;
-        auto human = [](int64_t n, char * o, size_t m) {
-          if (n >= (1LL << 30)) snprintf(o, m, "%u.%uG", (unsigned)(n >> 30), (unsigned)((n % (1LL << 30)) * 10 >> 30));
-          else if (n >= (1LL << 20)) snprintf(o, m, "%u.%02uM", (unsigned)(n >> 20), (unsigned)((n % (1LL << 20)) * 100 >> 20));   // (to 10 KB: a deleted photo shows)
-          else snprintf(o, m, "%uK", (unsigned)(n >> 10));
-        };
-        char h[12];
-        if (storageFree(fb, onSd)) { human(fb, h, sizeof(h)); snprintf(st, sizeof(st), onSd ? ", SD %s" : ", flash %s", h); }
-        else st[0] = 0;
+        int64_t total = 0, used = 0;
+        if (internalFSInfo(total, used)) {
+          int64_t n = total - used;
+          if (n >= (1LL << 20)) snprintf(st, sizeof(st), "  Flash %u.%uM", (unsigned)(n >> 20), (unsigned)((n % (1LL << 20)) * 10 >> 20));
+          else snprintf(st, sizeof(st), "  Flash %uK", (unsigned)(n >> 10));
+        } else strlcpy(st, " ", sizeof(st));
       }
-      if (heap_caps_get_total_size(MALLOC_CAP_SPIRAM)) snprintf(b, sizeof(b), "RAM %uK + PSRAM %u.%uM%s free", (unsigned)(in / 1024), (unsigned)(ps / 1048576), (unsigned)(ps % 1048576 * 10 / 1048576), st);
-      else snprintf(b, sizeof(b), "RAM %uK%s free", (unsigned)(in / 1024), st);
+      snprintf(b, sizeof(b), "Ram %uK%s", (unsigned)(in / 1024), st[0] == ' ' && !st[1] ? "" : st);
     }
 #else
     else snprintf(b, sizeof(b), "Keyboard: %s  Mouse: %s   RAM %uK", inputKeyboards() ? "on" : "--", inputMice() ? "on" : "--", (unsigned)(ramFree() / 1024));
@@ -2001,9 +2007,9 @@ static void bootStatus(Canvas & cv, const char * msg)
 
 static void bootScreenRow(Canvas & cv)
 {
-  int c = gSet.colors == 0 ? 4 : gSet.colors;
-  bootRow(cv, 3, "Screen", c == 8 ? "8 colours: ~38 KB less free memory" : c == 2 ? "Black & white: ~37 KB more free memory" : "4 colours (restarts TidyOS to change)",
-          c != 4, c == 8 ? "8 col" : c == 2 ? "B&W" : "4 col");
+  int c = gSet.colors;
+  bootRow(cv, 3, "Screen", c == 0 ? "Auto: picks the colours for this board" : c == 8 ? "8 colours: ~38 KB less free memory" : c == 2 ? "Black & white: ~37 KB more free memory" : "4 colours: ~38 KB more than 8 colours",
+          c != 0, c == 0 ? "Auto" : c == 8 ? "8 col" : c == 2 ? "B&W" : "4 col");
 }
 
 // the sixth start-up switch: the GPS search on a V4, the board's OLED screen on a V3 (no GPS header there, and
@@ -2113,9 +2119,9 @@ static void bootChooser()
       if (k >= 0x1E && k <= 0x23) toggled = k - 0x1E;        // keys 1 to 6
       if (k == 0x28 || k == 0x58) boot = true;                // Enter
     }
-    if (toggled == 3) {                          // 4 colours -> 8 colours -> black & white -> 4 colours
-      int c = gSet.colors == 0 ? 4 : gSet.colors;
-      gSet.colors = c == 4 ? 8 : c == 8 ? 2 : 0;
+    if (toggled == 3) {                          // Auto -> 4 colours -> 8 colours -> black & white -> Auto
+      int c = gSet.colors;
+      gSet.colors = c == 0 ? 4 : c == 4 ? 8 : c == 8 ? 2 : 0;
       settingsSave();
       bootScreenRow(cv);
       shown = -2;
@@ -2179,7 +2185,7 @@ static void bootChooser()
     delay(50);
   }
   inputBootGrab(false);
-  if (gSet.colors != startColors && (gSet.colors == 0 ? 4 : gSet.colors) != gColors) {   // screen mode changed here: set up at power-on
+  if (gSet.colors != startColors) {   // screen mode changed here: set up at power-on
     s_skipChooser = 0x5EED;
     bootStatus(cv, "Restarting with the new screen...");
     cv.waitCompletion();

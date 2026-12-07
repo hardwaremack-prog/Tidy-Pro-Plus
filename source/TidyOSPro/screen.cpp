@@ -112,7 +112,7 @@ function connect(){
  kicked=false;if(!lostAt)show('Connecting to TidyOS Pro...');
  ws=new WebSocket('ws://'+location.host+'/ws');ws.binaryType='arraybuffer';
  var w0=ws;setTimeout(function(){if(w0.readyState==0)w0.close();},2000);   // a board that's restarting can leave this hanging: give up and try again (every second or so)
- ws.onopen=function(){lostAt=0;openAt=Date.now();lastRx=Date.now();show('');st.textContent='Connected';c.focus();var t=Math.floor(Date.now()/1000);send([6,t&255,t>>8&255,t>>16&255,t>>>24]);wxAt=0;fcAt=0;ctAt=0;nwAt=0;setTimeout(function(){weather();fieldWx();cityTemps();news();},300);};   // all at once, as soon as the screen is up
+ ws.onopen=function(){lostAt=0;openAt=Date.now();lastRx=Date.now();show('');st.textContent='Connected';c.focus();var t=Math.floor(Date.now()/1000);send([6,t&255,t>>8&255,t>>16&255,t>>>24]);wxAt=0;fcAt=0;ctAt=0;nwAt=0;skAt=0;setTimeout(function(){weather();fieldWx();cityTemps();news();},300);setTimeout(stocks,2500);};   // all at once, as soon as the screen is up
  ws.onmessage=function(e){var d=new Uint8Array(e.data);rx+=d.length;lastRx=Date.now();
   if(d[0]==1){bpp=d[1];for(var i=0;i<d[2];i++)pal[i]=0xff000000|d[5+i*3]<<16|d[4+i*3]<<8|d[3+i*3];}
   else if(d[0]==2){var y=d[1]|d[2]<<8,n=d[3],o=4,rb=bpp==1?80:bpp==2?160:240;
@@ -182,8 +182,24 @@ function alarmBanner(on){var e=document.getElementById('alm');if(!e){e=document.
  e.style.display=on?'block':'none';document.title=on?'⏰ Alarm - TidyOS':'TidyOS';}
 function unlockSound(){if(!bA){try{bA=new Audio(beepWav());bA.volume=0;bA.play().then(function(){bA.pause();bA.volume=1;}).catch(function(){bA.volume=1;});}catch(e){}}}
 function mUrl(p){return location.protocol+'//'+location.hostname+':'+MP+p;}
+// the one audio player for songs. Safari (iPhone, iPad, Mac) only lets an audio element play by itself once
+// a tap has started it: a song TidyOS asks for arrives over the websocket a moment after the tap, too late,
+// so it waited for the next tap ("Music doesn't play for a while"). The first tap now starts this player
+// with a moment of silence, and from then on every song can start straight away.
+function auMake(){if(au)return au;au=new Audio();au.onended=auReport;setInterval(auReport,1000);
+ au.onerror=function(){if(!au.getAttribute('src')||au.sil)return;blog('audio: error '+(au.error?au.error.code+' '+(au.error.message||''):'?')+', try '+au.tries);if(au.tries++<4){var at=au.currentTime;setTimeout(function(){au.load();if(at>1)au.currentTime=at;au.play().catch(function(){auBlocked=true;});},1500);}else send([8,2,0,0,0,0]);};   // gave up on it: on to the next song
+ return au;}
+var auSil=null;
+function silWav(){var n=1600,b=new ArrayBuffer(44+n*2),v=new DataView(b),w=function(o,s){for(var i=0;i<s.length;i++)v.setUint8(o+i,s.charCodeAt(i));};
+ w(0,'RIFF');v.setUint32(4,36+n*2,true);w(8,'WAVEfmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,8000,true);v.setUint32(28,16000,true);v.setUint16(32,2,true);v.setUint16(34,16,true);w(36,'data');v.setUint32(40,n*2,true);
+ return URL.createObjectURL(new Blob([b],{type:'audio/wav'}));}
+function auUnlock(){auMake();if(au.unl||au.getAttribute('src'))return;au.unl=1;if(!auSil)auSil=silWav();
+ au.sil=1;au.src=auSil;au.volume=0;var p=au.play();
+ var done=function(){if(au.sil){au.sil=0;au.pause();au.removeAttribute('src');au.load();}au.volume=gVol;};
+ if(p&&p.then)p.then(done,function(){au.unl=0;done();});else done();}
 function blog(t){try{send([21].concat(Array.from(new TextEncoder().encode(String(t).slice(0,200)))));}catch(e){}}
-function auReport(){if(!au)return;var t=au.currentTime|0,u=isFinite(au.duration)?au.duration|0:0,end=au.ended||(u>0&&au.currentTime>=au.duration-0.3&&au.paused);send([8,end?2:au.paused?0:1,t&255,t>>8&255,u&255,u>>8&255]);
+function auReport(){if(!au||au.sil)return;   // (not while it's only the silent unlock clip)
+ var t=au.currentTime|0,u=isFinite(au.duration)?au.duration|0:0,end=au.ended||(u>0&&au.currentTime>=au.duration-0.3&&au.paused);send([8,end?2:au.paused?0:1,t&255,t>>8&255,u&255,u>>8&255]);
  if('mediaSession' in navigator)try{navigator.mediaSession.playbackState=au.paused?'paused':'playing';}catch(e){}}
 // the phone's lock screen / notification player and a computer's media keys: the song's name, and
 // play, pause, stop and next work there too (next goes to TidyOS, which picks the song)
@@ -227,11 +243,14 @@ function midiPump(){var m=midiCur;if(!m||m.paused)return;var now=m.ctx.currentTi
   if(e.y==1)midiNote(m,e,at);else if(e.y==0)midiOff(m,e.c*128+e.n,at);else if(e.y==3)m.prog[e.c]=e.n;}
  if(m.i>=m.ev.length&&now>m.t0+m.dur+0.5){m.ended=true;midiReport();clearInterval(m.timer);}}
 function midiReport(){var m=midiCur;if(!m)return;var t=m.ended?m.dur:Math.max(0,m.ctx.currentTime-m.t0);t=t|0;var u=m.dur|0;send([8,m.ended?2:m.paused?0:1,t&255,t>>8&255,u&255,u>>8&255]);}
-function midiStop(){if(!midiCur)return;var m=midiCur;midiCur=null;clearInterval(m.timer);clearInterval(m.rep);try{m.ctx.close();}catch(e){}}
+// one sound engine for every MIDI song, started by the first tap (Safari won't start one on its own later)
+var mac=null;function macGet(){if(!mac){var C=window.AudioContext||window.webkitAudioContext;if(C)mac=new C();}return mac;}
+function midiStop(){if(!midiCur)return;var m=midiCur;midiCur=null;clearInterval(m.timer);clearInterval(m.rep);
+ for(var k in m.on)try{m.on[k].o.stop();}catch(e){}try{m.out.disconnect();}catch(e){}}
 function midiPlay(url,vol){midiStop();if(au){au.pause();}
- fetch(url).then(function(r){return r.arrayBuffer();}).then(function(b){var ev=midiParse(new Uint8Array(b)),C=window.AudioContext||window.webkitAudioContext,ctx=new C();
+ fetch(url).then(function(r){return r.arrayBuffer();}).then(function(b){var ev=midiParse(new Uint8Array(b)),ctx=macGet();if(ctx.state=='suspended')ctx.resume().catch(function(){});
   var m={ctx:ctx,ev:ev,i:0,on:{},count:0,prog:[],paused:false,ended:false,out:ctx.createGain()};m.out.gain.value=gVol;m.out.connect(ctx.destination);
-  m.dur=ev.length?ev[ev.length-1].t:0;m.t0=ctx.currentTime+0.15;midiCur=m;if(ctx.state=='suspended'){ctx.resume();auBlocked=true;}
+  m.dur=ev.length?ev[ev.length-1].t:0;m.t0=ctx.currentTime+0.15;midiCur=m;if(ctx.state=='suspended')auBlocked=true;
   m.timer=setInterval(midiPump,150);m.rep=setInterval(midiReport,1000);midiPump();}).catch(function(){send([8,2,0,0,0,0]);});}
 
 function openBanner(u,n){var w=null;try{w=window.open(u,'_blank');}catch(e){}if(w)return;
@@ -319,6 +338,14 @@ function news(){if(!ws||ws.readyState!=1||Date.now()-nwAt<15*60000)return;nwAt=D
    if(j.status!='ok'||!j.items||!j.items.length)throw 0;var t=j.items.slice(0,6).map(function(x){return plain(x.title||'').slice(0,120);});
    send([14].concat(Array.from(new TextEncoder().encode(t.join('\n')))));}).catch(next);})();}
 setInterval(news,15000);
+var skAt=0;
+function stocks(){if(!ws||ws.readyState!=1||Date.now()-skAt<5*60000)return;skAt=Date.now();
+ fetch('https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols=ANT%7CNVDA%7CAMD%7CAAPL%7CMSFT%7CGOOGL%7CAMZN%7CMETA%7CTSLA%7C.SPX%7C.DJI&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json')
+ .then(function(r){return r.json();}).then(function(j){var q=j.FormattedQuoteResult.FormattedQuote,a=[];
+   q.forEach(function(x){if(!x.last)return;var n={'.SPX':'S&P 500','.DJI':'Dow'}[x.symbol]||x.symbol;a.push(plain(n+' '+x.last+' '+(x.change_pct||'')));});
+   if(!a.length)throw 0;send([26].concat(Array.from(new TextEncoder().encode(a.join('\n')))));})
+ .catch(function(){skAt=Date.now()-4*60000;});}
+setInterval(stocks,60000);
 var dropQ=[];
 function note(t,ms){var e=document.getElementById('dn');if(!e){e=document.createElement('div');e.id='dn';e.style.cssText='position:fixed;bottom:18px;right:18px;z-index:22;background:#222;color:#fff;font:15px sans-serif;padding:10px 14px;border-radius:8px;box-shadow:0 4px 16px #0008';document.body.appendChild(e);}
  e.textContent=t;e.style.display='block';clearTimeout(e.t);if(ms)e.t=setTimeout(function(){e.style.display='none';},ms);}
@@ -539,19 +566,18 @@ function media(t){var k=t.charAt(0),v=t.substr(2),iv=document.getElementById('iv
  if(k=='m'){midiPlay(mUrl(v),gVol);return;}
  if(k=='o'){var t=v.split('\t');openBanner(mUrl(t[0]),t[1]||'');return;}
  if(k=='g'){store(v);return;}
- if(k=='w'){wxAt=0;weather();nwAt=0;news();return;}
+ if(k=='w'){wxAt=0;weather();nwAt=0;news();skAt=0;stocks();return;}
  if(k=='u'){if(v.indexOf('go')==0){var dd=v.split('\t')[1];if(dd)dropDir=dd;setTimeout(dropNext,300);}else if(v.indexOf('cloud\t')==0){var a=v.split('\t');cloudNext(a[1],a[2]);}
   else if(v=='nourl'){dropQ=[];note('Set the Git-Store relay address first.',6000);}
   else{dropQ=[];note('TidyOS has nowhere to keep files right now (no SD card and no board storage).',6000);}return;}
- if(k=='a'){midiStop();if(!au){au=new Audio();au.onended=auReport;setInterval(auReport,1000);
-   au.onerror=function(){if(!au.getAttribute('src'))return;blog('audio: error '+(au.error?au.error.code+' '+(au.error.message||''):'?')+', try '+au.tries);if(au.tries++<4){var at=au.currentTime;setTimeout(function(){au.load();if(at>1)au.currentTime=at;au.play().catch(function(){auBlocked=true;});},1500);}else send([8,2,0,0,0,0]);};}   // gave up on it: on to the next song
-  au.tries=0;au.volume=gVol;au.src=mUrl(v);auMeta(v);blog('audio: play '+v);au.play().catch(function(e){blog('audio: play() refused: '+(e&&e.name)+' '+(e&&e.message));if(e&&e.name=='NotAllowedError')auBlocked=true;});}
+ if(k=='a'){midiStop();auMake();
+  au.sil=0;au.tries=0;au.volume=gVol;au.src=mUrl(v);auMeta(v);blog('audio: play '+v);au.play().catch(function(e){blog('audio: play() refused: '+(e&&e.name)+' '+(e&&e.message));if(e&&e.name=='NotAllowedError')auBlocked=true;});}
  else if(k=='p'&&au)au.pause();else if(k=='r'&&au)au.play().catch(function(){auBlocked=true;});
  else if(k=='s'&&au){au.pause();au.removeAttribute('src');au.load();send([8,255,0,0,0,0]);}
  else if(k=='k'&&au)au.currentTime=+v;
  else if(k=='i'){iv.firstChild.src=mUrl(v);iv.style.display='flex';}else if(k=='x')iv.style.display='none';
  else if(k=='b'){clearInterval(bT);bT=null;alarmBanner(false);if(v=='1'){var n=0;alarmBanner(true);beep();bT=setInterval(function(){beep();if(++n>=120){clearInterval(bT);bT=null;}},1000);}else if(v=='2')beep();}}
-addEventListener('pointerdown',function(){unlockSound();if(auBlocked&&au){auBlocked=false;au.play();}if(ac&&ac.state=='suspended')ac.resume();if(midiCur&&midiCur.ctx.state=='suspended'&&!midiCur.paused)midiCur.ctx.resume();},true);
+addEventListener('pointerdown',function(){unlockSound();auUnlock();var x=macGet();if(x&&x.state=='suspended'&&!(midiCur&&midiCur.paused))x.resume();if(auBlocked&&au){auBlocked=false;au.play();}if(ac&&ac.state=='suspended')ac.resume();if(midiCur&&midiCur.ctx.state=='suspended'&&!midiCur.paused)midiCur.ctx.resume();},true);
 addEventListener('keydown',function(){unlockSound();},true);
 function upStr(){if(upBase<0)return '';var u=upBase+Math.floor((Date.now()-upAt)/1000),d=Math.floor(u/86400),h=Math.floor(u/3600)%24,m=Math.floor(u/60)%60,s=u%60;
  return 'Up '+(d?d+'d '+h+'h '+m+'m':h?h+'h '+m+'m':m+'m '+s+'s');}
@@ -863,6 +889,7 @@ static bool pollInput(WiFiClient & c)
       case 17: { p[keep < sizeof(p) ? keep : sizeof(p) - 1] = 0; deskTempsFromPage((const char *)p + 1); break; } // temperatures, last 4 days
       case 19: { p[keep < sizeof(p) ? keep : sizeof(p) - 1] = 0; deskFieldFromPage((const char *)p + 1); break; } // TidyOS Pro field conditions
       case 14: { p[keep < sizeof(p) ? keep : sizeof(p) - 1] = 0; deskNewsFromPage((const char *)p + 1); break; } // news headlines
+      case 26: { p[keep < sizeof(p) ? keep : sizeof(p) - 1] = 0; deskStocksFromPage((const char *)p + 1); break; } // stock prices
       case 25: gMusicNextReq = true; break;                    // Next from the phone's or computer's media controls
       case 22:                                                  // a piece of a file the page fetched for us
         if (s_rlOn && s_rlBuf) {
