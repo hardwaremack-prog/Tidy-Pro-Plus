@@ -69,6 +69,9 @@ XIAO ESP32S3, 8 MB (partitions-xiao.csv)
   board's two cores busy on purpose, and with that much to draw the desktop stream was busy on the same core
   too: the core's idle task went 5 s without a turn and the task watchdog restarted the board. That watchdog
   no longer watches core 0's idle task, and the sweep gives other tasks a slightly longer turn.
+* **Task Manager's "Last start" tells the truth on a dual-boot V4.** The boot menu always starts TidyOS with a
+  restart, so a power dip (brownout) or a watchdog looked like an ordinary "restart". The boot menu now notes
+  the chip's real reason and TidyOS shows that one.
 
 ### 3.6.4: The hotspot is steady away from home again
 

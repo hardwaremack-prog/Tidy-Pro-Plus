@@ -219,6 +219,10 @@ void setup()
   Serial.begin(115200);
   delay(50);
   Serial.println("\n[TidyBoot] boot menu");
+  {                                   // why the chip started, for TidyOS: it always starts from here with a "restart"
+    Preferences p;                    // (a brownout or crash would otherwise look like an ordinary restart there)
+    if (p.begin("tidyboot", false)) { p.putInt("rr", (int)esp_reset_reason()); p.end(); }
+  }
   if (PIN_LED >= 0) { pinMode(PIN_LED, OUTPUT); digitalWrite(PIN_LED, LOW); }
   pinMode(PIN_PRG, INPUT_PULLUP);
   if (PIN_VEXT >= 0) { pinMode(PIN_VEXT, OUTPUT); digitalWrite(PIN_VEXT, LOW); }   // screen power on

@@ -3410,9 +3410,11 @@ public:
     uint32_t up = millis() / 1000;
     snprintf(b, sizeof(b), "  Up time     %ud %uh %02um", up / 86400, (up / 3600) % 24, (up / 60) % 60); l.push_back(b);
     static const char * rr[] = { "unknown", "power on", "external pin", "restart", "crash", "crash (interrupt)", "crash (task)", "watchdog", "deep sleep", "low voltage (brownout)", "SDIO" };
-    int r = esp_reset_reason();
+    extern int gResetReason;
+    int r = gResetReason;
     l.push_back(std::string("  Last start  ") + (r >= 0 && r <= 10 ? rr[r] : "other"));
     if (r == ESP_RST_BROWNOUT) l.push_back("  -> The power dipped. Try a better USB cable or power supply.");
+    if (r == ESP_RST_TASK_WDT || r == ESP_RST_INT_WDT || r == ESP_RST_WDT) l.push_back("  -> A part of TidyOS stopped answering and the watchdog restarted the board.");
     std::string ct = crashText();
     if (!ct.empty()) {
       l.push_back("");

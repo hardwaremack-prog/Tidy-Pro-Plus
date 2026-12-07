@@ -41,6 +41,7 @@ uiApp *  gApp = nullptr;
 volatile uint64_t gNetRx = 0, gNetTx = 0;
 volatile bool gOpenTaskMgr = false;
 volatile bool gRestartReq = false;
+int gResetReason = 0;                              // why the board started (esp_reset_reason_t), boot menu included
 static RTC_NOINIT_ATTR uint32_t s_waitViewer;   // set by Restart: the start-up screen waits for the browser to come back
 volatile bool gSleepReq = false;     // the page's Sleep button   // the page's Restart button
 
@@ -2311,6 +2312,14 @@ void setup()
   Serial.begin(115200);
   delay(200);
   crashBegin();     // did the last run crash? (Task Manager shows it)
+  {                 // why it really started: on a dual-boot V4 the boot menu always starts TidyOS with a restart,
+    gResetReason = (int)esp_reset_reason();        // so the menu notes the chip's own reason for us
+    Preferences p;
+    if (gResetReason == ESP_RST_SW && p.begin("tidyboot", false)) {
+      if (p.isKey("rr")) { gResetReason = p.getInt("rr", gResetReason); p.remove("rr"); }
+      p.end();
+    }
+  }
   ledBegin();       // white LED: slow blink while starting
   Serial.println("\n[TidyOS Pro] " TIDYOS_VERSION " (" TIDYOS_BOARD ") starting");
 #ifdef TIDYOS_V4
