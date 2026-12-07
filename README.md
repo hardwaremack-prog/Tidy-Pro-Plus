@@ -63,6 +63,14 @@ XIAO ESP32S3, 8 MB (partitions-xiao.csv)
 0x400000  ffat    3.9 MB  the board's file storage
 ```
 
+### 3.6.7: MIDI songs keep playing in the background too
+
+* Since 3.6.1 the Music button picks any song, MIDI included, and MIDI was played live with Web Audio, which an
+  iPhone stops as soon as Safari goes to the background or the phone locks (MP3s kept going). Now the page turns a
+  MIDI song into an ordinary sound file first (a moment's work, faster than real time) and plays it with the same
+  player as MP3s: it keeps playing in the background and on the lock screen, where play, pause and next work.
+  If a browser can't do that, the song plays live as before.
+
 ### 3.6.6: The stock line shows above the news again (Pro panel)
 
 * On the Pro desktop panel the field readings filled the space, so the stock line never had room and stayed
