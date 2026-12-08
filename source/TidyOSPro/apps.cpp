@@ -3392,7 +3392,7 @@ public:
     l.push_back("");
     l.push_back("  What's using power:");
     snprintf(b, sizeof(b), "    CPU         %u MHz, both cores", (unsigned)getCpuFrequencyMhz()); l.push_back(b);
-    l.push_back(std::string("    Wi-Fi       ") + (wifiOn ? "connected" : gSet.ssid.length() ? "searching" : "idle"));
+    l.push_back(std::string("    Wi-Fi       ") + (wifiOn ? "connected" : screenStaPaused() ? "not looking (a device is on the hotspot)" : gSet.ssid.length() ? "searching" : "idle"));
 #ifdef TIDYOS_HTML5
     l.push_back(std::string("    Browser     ") + (screenViewer() ? "connected" : "none"));
 #else

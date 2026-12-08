@@ -252,13 +252,13 @@ function midiStop(){if(!midiCur)return;var m=midiCur;midiCur=null;clearInterval(
 // same player as MP3s: so they keep playing with Safari in the background or the phone locked, and the lock
 // screen's play / pause / next work for them too. (Web Audio, which played them live, stops in the background.)
 // If the phone can't render one, it's played live as before.
-var midiTok=0,midiBlob=null,midiBusy=0;
+var midiTok=0,midiBlob=null,midiBusy=0,midiHold=0;
 function wavOf(buf){var d=buf.getChannelData(0),n=d.length,pk=0.001;for(var i=0;i<n;i++){var a=d[i]<0?-d[i]:d[i];if(a>pk)pk=a;}
  var k=Math.min(8,0.9/pk)*32767,b=new ArrayBuffer(44+n*2),v=new DataView(b),w=function(o,s){for(var i=0;i<s.length;i++)v.setUint8(o+i,s.charCodeAt(i));};
  w(0,'RIFF');v.setUint32(4,36+n*2,true);w(8,'WAVEfmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,buf.sampleRate,true);v.setUint32(28,buf.sampleRate*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);w(36,'data');v.setUint32(40,n*2,true);
  for(var i=0,o=44;i<n;i++,o+=2){var x=d[i]*k;v.setInt16(o,x>32767?32767:x<-32768?-32768:x,true);}
  return new Blob([b],{type:'audio/wav'});}
-function midiFile(url){var tok=++midiTok;midiStop();auMake();au.pause();midiBusy=tok;auReport();
+function midiFile(url){var tok=++midiTok;midiStop();auMake();au.pause();midiBusy=tok;midiHold=0;auReport();
  fetch(url).then(function(r){return r.arrayBuffer();}).then(function(b){
   var OC=window.OfflineAudioContext||window.webkitOfflineAudioContext;if(!OC)throw 'no offline audio';
   var ev=midiParse(new Uint8Array(b)),dur=Math.min(600,(ev.length?ev[ev.length-1].t:0)+1.5),sr=22050,ctx=new OC(1,Math.ceil(sr*dur),sr);
@@ -269,6 +269,7 @@ function midiFile(url){var tok=++midiTok;midiStop();auMake();au.pause();midiBusy
  }).then(function(buf){if(tok!=midiTok)return;
   if(midiBlob)URL.revokeObjectURL(midiBlob);midiBlob=URL.createObjectURL(wavOf(buf));
   midiBusy=0;au.sil=0;au.tries=0;au.volume=gVol;au.src=midiBlob;auMeta(url);blog('audio: MIDI as a sound file '+url);
+  if(midiHold){midiHold=0;auReport();return;}   // paused while it was being made: ready, but waits for Play
   au.play().catch(function(e){if(e&&e.name=='NotAllowedError')auBlocked=true;});
  }).catch(function(e){if(tok!=midiTok)return;midiBusy=0;blog('audio: MIDI render failed ('+e+'), playing it live');midiPlay(url,gVol);});}
 function midiPlay(url,vol){midiStop();if(au){au.pause();}
@@ -596,6 +597,7 @@ function media(t){var k=t.charAt(0),v=t.substr(2),iv=document.getElementById('iv
   else{dropQ=[];note('TidyOS has nowhere to keep files right now (no SD card and no board storage).',6000);}return;}
  if(k=='a'){midiStop();midiTok++;midiBusy=0;auMake();
   au.sil=0;au.tries=0;au.volume=gVol;au.src=mUrl(v);auMeta(v);blog('audio: play '+v);au.play().catch(function(e){blog('audio: play() refused: '+(e&&e.name)+' '+(e&&e.message));if(e&&e.name=='NotAllowedError')auBlocked=true;});}
+ else if(k=='p'&&midiBusy)midiHold=1;else if(k=='r'&&midiBusy)midiHold=0;   // (a MIDI song still being made)
  else if(k=='p'&&au)au.pause();else if(k=='r'&&au)au.play().catch(function(){auBlocked=true;});
  else if(k=='s'&&au){midiTok++;midiBusy=0;au.pause();au.removeAttribute('src');au.load();send([8,255,0,0,0,0]);}
  else if(k=='k'&&au)au.currentTime=+v;
@@ -1264,7 +1266,7 @@ static void apManage()
   if (!s_ap && !sta && (!gSet.ssid.length() || now > 25000)) apStart();
   if (!s_ap && gSet.hotspot) apStart();                         // "Run TidyOS Hotspot" in Settings
   {                                                             // devices on the hotspot, no home Wi-Fi: stop searching
-    // (put back in 3.6.3 after 3.6.1 took it out: away from home - at work, in the car - the board kept hunting
+    // (put back in 3.6.4 after 3.6.1 took it out: away from home - at work, in the car - the board kept hunting
     // for home Wi-Fi, each hunt hopped the radio off the hotspot's channel, and the phone on the hotspot took
     // ages to join, then dropped clicks. Soon after a device joins, too: a phone still joining gives up.)
     static uint32_t emptySince = 0;

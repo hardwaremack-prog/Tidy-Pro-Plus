@@ -69,6 +69,12 @@ XIAO ESP32S3, 8 MB (partitions-xiao.csv)
   file (3.6.7), TidyOS saw nothing playing after 5 s and asked again, which started it over, so it never played.
   The page now says "getting it ready" while it works, and TidyOS waits (up to a minute) for it.
 * When a song ends, the next one is any kind from the same folder (MP3, Opus or MIDI), not only the same kind.
+* Pausing while a MIDI song is still being made into a sound file now holds it: it waits for Play instead of
+  starting anyway.
+* Task Manager's Power & info says "not looking (a device is on the hotspot)" instead of "searching" while the
+  board leaves home Wi-Fi alone for your phone.
+* With the Pro panel showing, a click where the TidyOS panel's affirmation >> button had been no longer gets
+  swallowed.
 
 ### 3.6.7: MIDI songs keep playing in the background too
 

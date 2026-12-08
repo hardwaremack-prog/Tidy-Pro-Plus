@@ -906,6 +906,7 @@ static void drawDeskPanel(Canvas * cv)
   }
   if (!gSet.tidyPanel) {
     // ---- the Pro panel: field conditions, then the news (and stocks, when there's room) just above the map
+    s_affBtn = Rect(0, 0, -1, -1);                           // (the TidyOS panel's >> button isn't here)
     y = drawFieldPanel(cv, r, x, y, r.Y2 - 143 - (s_newsCount ? 17 : 0) - (s_stkCount ? 17 : 0) - 2);
     cv->setPenColor(T.text); cv->setBrushColor(T.win);
     int ny = r.Y2 - 143;                                     // the news line's top
