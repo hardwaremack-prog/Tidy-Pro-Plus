@@ -198,7 +198,8 @@ function auUnlock(){auMake();if(au.unl||au.getAttribute('src'))return;au.unl=1;i
  var done=function(){if(au.sil){au.sil=0;au.pause();au.removeAttribute('src');au.load();}au.volume=gVol;};
  if(p&&p.then)p.then(done,function(){au.unl=0;done();});else done();}
 function blog(t){try{send([21].concat(Array.from(new TextEncoder().encode(String(t).slice(0,200)))));}catch(e){}}
-function auReport(){if(!au||au.sil)return;   // (not while it's only the silent unlock clip)
+function auReport(){if(midiBusy){send([8,3,0,0,0,0]);return;}   // a MIDI song being made into a sound file: "on its way"
+ if(!au||au.sil)return;   // (not while it's only the silent unlock clip)
  var t=au.currentTime|0,u=isFinite(au.duration)?au.duration|0:0,end=au.ended||(u>0&&au.currentTime>=au.duration-0.3&&au.paused);send([8,end?2:au.paused?0:1,t&255,t>>8&255,u&255,u>>8&255]);
  if('mediaSession' in navigator)try{navigator.mediaSession.playbackState=au.paused?'paused':'playing';}catch(e){}}
 // the phone's lock screen / notification player and a computer's media keys: the song's name, and
@@ -251,13 +252,13 @@ function midiStop(){if(!midiCur)return;var m=midiCur;midiCur=null;clearInterval(
 // same player as MP3s: so they keep playing with Safari in the background or the phone locked, and the lock
 // screen's play / pause / next work for them too. (Web Audio, which played them live, stops in the background.)
 // If the phone can't render one, it's played live as before.
-var midiTok=0,midiBlob=null;
+var midiTok=0,midiBlob=null,midiBusy=0;
 function wavOf(buf){var d=buf.getChannelData(0),n=d.length,pk=0.001;for(var i=0;i<n;i++){var a=d[i]<0?-d[i]:d[i];if(a>pk)pk=a;}
  var k=Math.min(8,0.9/pk)*32767,b=new ArrayBuffer(44+n*2),v=new DataView(b),w=function(o,s){for(var i=0;i<s.length;i++)v.setUint8(o+i,s.charCodeAt(i));};
  w(0,'RIFF');v.setUint32(4,36+n*2,true);w(8,'WAVEfmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,buf.sampleRate,true);v.setUint32(28,buf.sampleRate*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);w(36,'data');v.setUint32(40,n*2,true);
  for(var i=0,o=44;i<n;i++,o+=2){var x=d[i]*k;v.setInt16(o,x>32767?32767:x<-32768?-32768:x,true);}
  return new Blob([b],{type:'audio/wav'});}
-function midiFile(url){var tok=++midiTok;midiStop();auMake();au.pause();
+function midiFile(url){var tok=++midiTok;midiStop();auMake();au.pause();midiBusy=tok;auReport();
  fetch(url).then(function(r){return r.arrayBuffer();}).then(function(b){
   var OC=window.OfflineAudioContext||window.webkitOfflineAudioContext;if(!OC)throw 'no offline audio';
   var ev=midiParse(new Uint8Array(b)),dur=Math.min(600,(ev.length?ev[ev.length-1].t:0)+1.5),sr=22050,ctx=new OC(1,Math.ceil(sr*dur),sr);
@@ -267,9 +268,9 @@ function midiFile(url){var tok=++midiTok;midiStop();auMake();au.pause();
    var p=ctx.startRendering();if(p&&p.then)p.then(fin,no);});
  }).then(function(buf){if(tok!=midiTok)return;
   if(midiBlob)URL.revokeObjectURL(midiBlob);midiBlob=URL.createObjectURL(wavOf(buf));
-  au.sil=0;au.tries=0;au.volume=gVol;au.src=midiBlob;auMeta(url);blog('audio: MIDI as a sound file '+url);
+  midiBusy=0;au.sil=0;au.tries=0;au.volume=gVol;au.src=midiBlob;auMeta(url);blog('audio: MIDI as a sound file '+url);
   au.play().catch(function(e){if(e&&e.name=='NotAllowedError')auBlocked=true;});
- }).catch(function(e){if(tok!=midiTok)return;blog('audio: MIDI render failed ('+e+'), playing it live');midiPlay(url,gVol);});}
+ }).catch(function(e){if(tok!=midiTok)return;midiBusy=0;blog('audio: MIDI render failed ('+e+'), playing it live');midiPlay(url,gVol);});}
 function midiPlay(url,vol){midiStop();if(au){au.pause();}
  fetch(url).then(function(r){return r.arrayBuffer();}).then(function(b){var ev=midiParse(new Uint8Array(b)),ctx=macGet();if(ctx.state=='suspended')ctx.resume().catch(function(){});
   var m={ctx:ctx,ev:ev,i:0,on:{},count:0,prog:[],paused:false,ended:false,out:ctx.createGain()};m.out.gain.value=gVol;m.out.connect(ctx.destination);
@@ -593,10 +594,10 @@ function media(t){var k=t.charAt(0),v=t.substr(2),iv=document.getElementById('iv
  if(k=='u'){if(v.indexOf('go')==0){var dd=v.split('\t')[1];if(dd)dropDir=dd;setTimeout(dropNext,300);}else if(v.indexOf('cloud\t')==0){var a=v.split('\t');cloudNext(a[1],a[2]);}
   else if(v=='nourl'){dropQ=[];note('Set the Git-Store relay address first.',6000);}
   else{dropQ=[];note('TidyOS has nowhere to keep files right now (no SD card and no board storage).',6000);}return;}
- if(k=='a'){midiStop();midiTok++;auMake();
+ if(k=='a'){midiStop();midiTok++;midiBusy=0;auMake();
   au.sil=0;au.tries=0;au.volume=gVol;au.src=mUrl(v);auMeta(v);blog('audio: play '+v);au.play().catch(function(e){blog('audio: play() refused: '+(e&&e.name)+' '+(e&&e.message));if(e&&e.name=='NotAllowedError')auBlocked=true;});}
  else if(k=='p'&&au)au.pause();else if(k=='r'&&au)au.play().catch(function(){auBlocked=true;});
- else if(k=='s'&&au){au.pause();au.removeAttribute('src');au.load();send([8,255,0,0,0,0]);}
+ else if(k=='s'&&au){midiTok++;midiBusy=0;au.pause();au.removeAttribute('src');au.load();send([8,255,0,0,0,0]);}
  else if(k=='k'&&au)au.currentTime=+v;
  else if(k=='i'){iv.firstChild.src=mUrl(v);iv.style.display='flex';}else if(k=='x')iv.style.display='none';
  else if(k=='b'){clearInterval(bT);bT=null;alarmBanner(false);if(v=='1'){var n=0;alarmBanner(true);beep();bT=setInterval(function(){beep();if(++n>=120){clearInterval(bT);bT=null;}},1000);}else if(v=='2')beep();}}

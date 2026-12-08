@@ -828,9 +828,12 @@ void musicQuickTick()             // once a second: on to the next song when one
   int st, pos, dur;
   screenMediaState(st, pos, dur);
   // asked for, but the page hasn't started it 5 s later: ask again (twice at most)
+  // (3: the page is turning a MIDI song into a sound file - wait for it, up to a minute, without asking again:
+  // asking again started it over, so a song that took over 5 s to make never played and the music stopped)
+  if (st == 3) { if (millis() - s_qStartAt > 60000) { std::string n = randomSong(dirOf(s_qPlaying), baseName(s_qPlaying), false); if (!n.empty()) quickPlayFile(n); } s_qLast = 3; return; }
   if (st != 1 && st != 2 && millis() - s_qAt > 5000 && s_qRetry < 2) { ++s_qRetry; Serial.println("[music] not playing yet - asking the browser again"); quickPlayFile(s_qPlaying); return; }
   if (st == 1) s_qRetry = 0;
-  if (st == 2 && s_qLast != 2) { std::string n = randomSong(dirOf(s_qPlaying), baseName(s_qPlaying), isMidiFile(s_qPlaying.c_str())); if (!n.empty()) quickPlayFile(n); return; }   // (it looked for MIDI only, so Opus/MP3 stopped after one song)
+  if (st == 2 && s_qLast != 2) { std::string n = randomSong(dirOf(s_qPlaying), baseName(s_qPlaying), false); if (!n.empty()) quickPlayFile(n); return; }   // the next song: any kind, from the same folder
   bool m = isMidiFile(s_qPlaying.c_str());
   // asked for a song 10 s ago and the browser still says "ended": it couldn't load it (the page reports a
   // failed download as ended) - try another, up to 3, instead of waiting for ever

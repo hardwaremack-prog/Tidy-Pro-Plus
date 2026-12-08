@@ -63,6 +63,13 @@ XIAO ESP32S3, 8 MB (partitions-xiao.csv)
 0x400000  ffat    3.9 MB  the board's file storage
 ```
 
+### 3.6.8: The next song plays by itself again (games and desktop)
+
+* After a song ended, a MIDI song next could stop the music: the page takes a few seconds to turn it into a sound
+  file (3.6.7), TidyOS saw nothing playing after 5 s and asked again, which started it over, so it never played.
+  The page now says "getting it ready" while it works, and TidyOS waits (up to a minute) for it.
+* When a song ends, the next one is any kind from the same folder (MP3, Opus or MIDI), not only the same kind.
+
 ### 3.6.7: MIDI songs keep playing in the background too
 
 * Since 3.6.1 the Music button picks any song, MIDI included, and MIDI was played live with Web Audio, which an

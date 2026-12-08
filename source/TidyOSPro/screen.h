@@ -29,7 +29,7 @@ std::string screenUrl();         // where to open the desktop, e.g. http://192.1
 //   "w" look up the weather and headlines now (messages 12 and 14)
 //   "b 1" ring the alarm (beeps for up to 2 minutes), "b 0" stop it, "b 2" one beep.
 void        screenMedia(const std::string & cmd);
-void        screenMediaState(int & state, int & pos, int & dur);   // state 0 paused 1 playing 2 ended -1 none
+void        screenMediaState(int & state, int & pos, int & dur);   // state 0 paused 1 playing 2 ended 3 getting ready (MIDI) -1 none
 int         screenMediaEpoch();           // changes with every new browser page (its music is gone with the old one)
 void        screenResend(int y0, int y1);   // send these screen rows to the browser again, exactly
 #else
