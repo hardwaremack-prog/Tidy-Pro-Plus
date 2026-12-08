@@ -39,7 +39,11 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
+#if CONFIG_IDF_TARGET_ESP32P4
+#include "hal/adc_types.h"   // P4 / core 4.x (IDF 6): driver/adc.h was removed; adc_channel_t lives here
+#else
 #include <driver/adc.h>
+#endif
 #include <esp_system.h>
 #include "sdmmc_cmd.h"
 #if CONFIG_IDF_TARGET_ESP32
@@ -1053,6 +1057,13 @@ ChipPackage getChipPackage();
 #ifndef FABGL_EMULATED
 
 inline __attribute__((always_inline)) uint32_t getCycleCount() {
+#ifdef __riscv
+  // RISC-V (ESP32-P4/C3/C6): the cycle counter is the 'cycle' CSR, read with csrr.
+  // (The Xtensa 'rsr ccount' below does not exist on RISC-V.)
+  uint32_t ccount;
+  __asm__ __volatile__("csrr %0, cycle" : "=r" (ccount));
+  return ccount;
+#else
   uint32_t ccount;
   __asm__ __volatile__(
     "esync \n\t"
@@ -1060,6 +1071,7 @@ inline __attribute__((always_inline)) uint32_t getCycleCount() {
     : "=a" (ccount)
   );
   return ccount;
+#endif
 }
 
 #endif
@@ -1074,7 +1086,11 @@ inline __attribute__((always_inline)) uint32_t getCycleCount() {
 void replacePathSep(char * path, char newSep);
 
 
+#if CONFIG_IDF_TARGET_ESP32P4
+adc_channel_t ADC1_GPIO2Channel(gpio_num_t gpio);   // adc1_channel_t was removed in IDF 6
+#else
 adc1_channel_t ADC1_GPIO2Channel(gpio_num_t gpio);
+#endif
 
 
 void esp_intr_alloc_pinnedToCore(int source, int flags, intr_handler_t handler, void * arg, intr_handle_t * ret_handle, int core);

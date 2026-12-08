@@ -33,7 +33,9 @@
 
 #include "soc/i2s_struct.h"
 #include "soc/i2s_reg.h"
+#if CONFIG_IDF_TARGET_ESP32
 #include "driver/periph_ctrl.h"
+#endif  // CONFIG_IDF_TARGET_ESP32 (driver/periph_ctrl.h was removed in IDF 6)
 #include "soc/rtc.h"
 
 #include "fabutils.h"

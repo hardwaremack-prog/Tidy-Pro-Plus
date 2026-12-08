@@ -24,6 +24,39 @@
   #ifndef TIDYOS_HTML5
     #define TIDYOS_HTML5       // no VGA on the S3: the desktop is always in the browser
   #endif
+#elif CONFIG_IDF_TARGET_ESP32P4
+  // Phase 1 target: Waveshare ESP32-P4-WIFI6-Touch-LCD-7B (and the other RigDeck P4 boards).
+  // No VGA, no OLED, no status LED, no battery, no GNSS, no LoRa on the P4 boards.
+  // Wi-Fi comes from the on-board ESP32-C6 via esp-hosted; the microSD is the 7B's
+  // 4-bit SDMMC slot 0 (not SPI). The desktop is always in the browser.
+  #define TIDYOS_P4 1
+  #define TIDYOS_BOARD "ESP32-P4 7-inch"
+  #ifndef TIDYOS_HTML5
+    #define TIDYOS_HTML5       // no VGA on the P4: the desktop is always in the browser
+  #endif
+#endif
+
+// 900 MHz LoRa (SX1262 radio): on by default on the S3 boards (V3/V4/XIAO have the radio),
+// off by default on the P4 boards (no radio fitted). Override with -DTIDY_LORA=1 to force
+// it on (a LoRa add-on board still needs a P4 pin map in rf_engine.cpp) or -DTIDY_LORA=0
+// to force it off. When off, rf_engine.cpp compiles to stubs that report "no radio".
+#ifndef TIDYOS_LORA
+  #if defined(TIDYOS_P4)
+    #define TIDYOS_LORA 0
+  #else
+    #define TIDYOS_LORA 1
+  #endif
+#endif
+
+// ESP-NOW board-to-board mesh: the S3 boards have it; the P4's Wi-Fi goes through the
+// C6 co-processor, and this Arduino core ships no ESP-NOW library for the P4 at all.
+// When off, the Shelf/Coms mesh reports itself down (the web messaging still works).
+#ifndef TIDYOS_ESPNOW
+  #if defined(TIDYOS_P4)
+    #define TIDYOS_ESPNOW 0
+  #else
+    #define TIDYOS_ESPNOW 1
+  #endif
 #endif
 
 // Git-Store: the Cloudflare relay every board uses unless one is typed in (see gitstore/README.md)
@@ -157,6 +190,27 @@
 #define GNSS_RST   42
 #define GNSS_WAKE  40
 #define GNSS_PPS   41
+
+#elif defined(TIDYOS_P4)
+// ---------------- Waveshare ESP32-P4-WIFI6-Touch-LCD-7B (Phase 1) ----------------
+// No VGA: the screen memory only feeds the browser. FabGL never drives these (headless).
+#define VGA_RED1    GPIO_NUM_NC
+#define VGA_RED0    GPIO_NUM_NC
+#define VGA_GREEN1  GPIO_NUM_NC
+#define VGA_GREEN0  GPIO_NUM_NC
+#define VGA_BLUE1   GPIO_NUM_NC
+#define VGA_BLUE0   GPIO_NUM_NC
+#define VGA_HSYNC   GPIO_NUM_NC
+#define VGA_VSYNC   GPIO_NUM_NC
+
+// microSD: the 7B's 4-bit SDMMC slot 0 (IOMUX pins 39-44), via SD_MMC — NOT SPI,
+// so no SD_* SPI pins are defined here. (The SD code must use SD_MMC on P4.)
+// No OLED, no status LED, no battery, no GNSS, no LoRa, no front-end module.
+#define OLED_SDA   255     // (U8X8_PIN_NONE — no OLED on the P4 boards)
+#define OLED_SCL   255
+#define OLED_RST   255
+#define PIN_PRG    0       // BOOT button
+// (No PIN_VEXT, PIN_VBAT, PIN_ADC_CTRL, PIN_LED, LORA_*, FEM_*, GNSS_* on P4.)
 
 #else
 // ---------------- VGA (8 GPIOs, 2 bits per colour + sync) ----------------

@@ -11,6 +11,8 @@
 #include <functional>
 #ifdef OFFICE_HOST_TEST
   #include <zlib.h>
+#elif defined(CONFIG_IDF_TARGET_ESP32P4)
+  #include "miniz.h"   // P4: rom/miniz.h is not on the include path; the same tinfl header is esp_rom's miniz.h
 #else
   #include "rom/miniz.h"
 #endif

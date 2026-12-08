@@ -3252,6 +3252,13 @@ public:
       st.push_back({ h, pcTaskGetName(h), uxTaskPriorityGet(h), (uint32_t)uxTaskGetStackHighWaterMark(h), eTaskGetState(h) });
     }
     std::sort(st.begin(), st.end(), [](const TI & a, const TI & b) { return a.prio > b.prio; });
+    // FreeRTOS 11 (core 3.x+) removed xTaskGetAffinity; the pinned core is
+    // TaskStatus_t.xCoreID via uxTaskGetSystemState(). On FreeRTOS 10 (core
+    // 2.x) xCoreID does not exist, so keep the original xTaskGetAffinity call.
+#if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 0, 0)
+    std::vector<TaskStatus_t> sysSt(n + 4);
+    UBaseType_t nSys = uxTaskGetSystemState(sysSt.data(), sysSt.size(), nullptr);
+#endif
     std::vector<std::string> l;
     char b[120];
     snprintf(b, sizeof(b), "%u tasks running on 2 cores (FreeRTOS)", (unsigned)n); l.push_back(b);
@@ -3260,7 +3267,12 @@ public:
     l.push_back("------------- ---- ----  ----------  --------  ---------------------------");
     static const char * states[] = { "Running", "Ready", "Waiting", "Paused", "Ending", "?" };
     for (size_t i = 0; i < st.size(); ++i) {
+#if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 0, 0)
+      BaseType_t core = tskNO_AFFINITY;
+      for (UBaseType_t k = 0; k < nSys; ++k) if (sysSt[k].xHandle == st[i].h) { core = sysSt[k].xCoreID; break; }
+#else
       BaseType_t core = xTaskGetAffinity(st[i].h);
+#endif
       char cs[6];
       if (core == tskNO_AFFINITY) strcpy(cs, "any"); else snprintf(cs, sizeof(cs), "%d", (int)core);
       int sidx = st[i].state <= eDeleted ? st[i].state : 5;

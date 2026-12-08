@@ -1,8 +1,18 @@
 // TidyOS <-> The Shelf messaging (see shelfmsg.h)
+// NOTE: config.h must come first — the #if TIDYOS_ESPNOW below needs it.
+// (Before this, the guard read an undefined TIDYOS_ESPNOW as 0 on every
+// board, so esp_now.h was never included; on S3 the ESP-NOW code then
+// failed to compile. On P4 it only worked by accident.)
+#include "config.h"
 #include <WiFi.h>
 #include <WiFiUdp.h>
-#include <esp_now.h>
+#if TIDYOS_ESPNOW
+#include <esp_now.h>   // (P4: no ESP-NOW library in this Arduino core — see config.h)
+#endif
 #include <esp_wifi.h>
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
+#include "esp_mac.h"   // esp_efuse_mac_get_default() (IDF 5+ replaced esp_read_mac)
+#endif
 #include "net.h"
 #include "screen.h"
 #include <Preferences.h>
@@ -440,13 +450,19 @@ static std::vector<Tx> s_tx;
 static bool wasSeen(uint32_t id) { if (!s_seen) return false; for (int i = 0; i < 512; ++i) if (s_seen[i] == id) return true; return false; }
 static void markSeen(uint32_t id) { if (!s_seen) return; s_seen[s_seenPos] = id; s_seenPos = (s_seenPos + 1) % 512; }
 
+#if TIDYOS_ESPNOW
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
+static void onNowRecv(const esp_now_recv_info_t *, const uint8_t * data, int len)   // IDF 5+: sender in info->src_addr
+#else
 static void onNowRecv(const uint8_t *, const uint8_t * data, int len)
+#endif
 {
   if (len < 8 || len > 250 || data[0] != MAGIC0 || data[1] != MAGIC1) return;
   portENTER_CRITICAL(&s_ringMux);
   if ((uint8_t)(s_rw - s_rr) < 8) { NowPkt & p = s_ring[s_rw % 8]; p.len = len; memcpy(p.buf, data, len); s_rw++; }
   portEXIT_CRITICAL(&s_ringMux);
 }
+#endif  // TIDYOS_ESPNOW
 
 // 900 MHz LoRa (Heltec V4): the same packets as ESP-NOW, heard by the radio task
 static void onLoRaRecv(const uint8_t * data, size_t len)
@@ -693,9 +709,13 @@ static void nowFollowWifi()                  // Wi-Fi switched sides (joined or 
 {
   wifi_interface_t want = nowPickIf();
   if (want == s_nowIf) return;
+#if TIDYOS_ESPNOW
   esp_now_peer_info_t peer = {};
   memcpy(peer.peer_addr, BCAST, 6); peer.channel = 0; peer.encrypt = false; peer.ifidx = s_nowIf = want;
   esp_now_mod_peer(&peer);
+#else
+  s_nowIf = want;
+#endif
 }
 
 static bool nowStart()
@@ -704,6 +724,7 @@ static bool nowStart()
   if (!s_seen) s_seen = (uint32_t *)calloc(512, sizeof(uint32_t));
   if (!s_ring) s_ring = (NowPkt *)calloc(8, sizeof(NowPkt));
   if (!s_seen || !s_ring) return false;
+#if TIDYOS_ESPNOW
   if (esp_now_init() != ESP_OK) return false;
   esp_now_register_recv_cb(onNowRecv);
   esp_now_peer_info_t peer = {};
@@ -713,6 +734,9 @@ static bool nowStart()
   peer.ifidx = s_nowIf;
   if (esp_now_add_peer(&peer) != ESP_OK) { esp_now_deinit(); return false; }
   return true;
+#else
+  return false;   // P4: no ESP-NOW (the Coms mesh reports itself down; web messaging still works)
+#endif
 }
 
 static void comsPoll()
@@ -739,7 +763,9 @@ static void comsPoll()
   }
   if (!due.empty()) nowFollowWifi();
   for (auto & t : due) {
+#if TIDYOS_ESPNOW
     if (esp_now_send(BCAST, t.buf, t.len) == ESP_OK) s_nowSent++;
+#endif
     if (gSet.mesh900) rf::meshSend(t.buf, t.len);              // and over 900 MHz (V4)
   }
   // periodic hello + first catch-up
@@ -866,7 +892,11 @@ void msgBegin()
   snprintf(t, sizeof(t), "%08x%08x", (unsigned)esp_random(), (unsigned)esp_random());
   s_instance = t;
   uint8_t mac[6];
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
+  esp_efuse_mac_get_default(mac);   // base MAC = the Wi-Fi STA MAC
+#else
   esp_read_mac(mac, ESP_MAC_WIFI_STA);
+#endif
   s_myNode = ((uint32_t)mac[2] << 24) | ((uint32_t)mac[3] << 16) | ((uint32_t)mac[4] << 8) | mac[5];
   s_bootMs = millis();
   { LOCK; s_peers.clear(); }
@@ -883,7 +913,11 @@ void msgBegin()
 bool msgPause()
 {
   if (!s_msgStarted) return false;
+#if TIDYOS_ESPNOW
   if (s_nowUp) { s_nowUp = false; delay(50); esp_now_deinit(); }
+#else
+  s_nowUp = false;
+#endif
   s_stopReq = true;
   for (int i = 0; i < 50 && !s_taskEnded; ++i) delay(20);
   if (!s_taskEnded) { s_stopReq = false; return false; }      // busy sending: leave it running
@@ -1063,7 +1097,11 @@ void comsSetOn(bool on)
   if (on && !s_msgStarted && netReachable()) msgBegin();
   if (on && s_msgStarted) loadComs();
   if (on && !s_nowUp && s_msgStarted) s_nowUp = nowStart();
+#if TIDYOS_ESPNOW
   if (!on && s_nowUp) { s_nowUp = false; delay(50); esp_now_deinit(); }
+#else
+  if (!on) s_nowUp = false;
+#endif
   lora900Apply();
 }
 

@@ -35,9 +35,13 @@
 
 #include "soc/i2s_struct.h"
 #include "soc/i2s_reg.h"
+#if CONFIG_IDF_TARGET_ESP32
 #include "driver/periph_ctrl.h"
+#endif  // CONFIG_IDF_TARGET_ESP32 (driver/periph_ctrl.h was removed in IDF 6)
 #include "soc/rtc.h"
+#if CONFIG_IDF_TARGET_ESP32
 #include "esp_spi_flash.h"
+#endif  // CONFIG_IDF_TARGET_ESP32 (esp_spi_flash.h was removed in IDF 6; its only use is inside that guard)
 #include "esp_heap_caps.h"
 
 #include "fabutils.h"

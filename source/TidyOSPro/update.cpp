@@ -17,7 +17,7 @@
 #include <esp_ota_ops.h>
 #include <sys/stat.h>
 #include <FFat.h>
-#include "mbedtls/sha256.h"
+#include "mbedtls/md.h"   // SHA-256 via the generic md API (mbedtls 3.x removed the public sha256.h)
 #include "config.h"
 #include "core.h"
 #include "update.h"
@@ -439,15 +439,17 @@ void updateRun(void (*status)(const char * msg, int percent))
   FILE * f = fopen(binPath.c_str(), "wb");
   if (!f) finish(status, onCard ? "Can't write to the SD card" : "Can't write to the board's storage", 0, 6000);
 
-  mbedtls_sha256_context ctx;
-  mbedtls_sha256_init(&ctx);
-  mbedtls_sha256_starts_ret(&ctx, 0);
+  // (SHA-256 via the generic md API: mbedtls 3.x removed the public sha256.h)
+  mbedtls_md_context_t ctx;
+  mbedtls_md_init(&ctx);
+  mbedtls_md_setup(&ctx, mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), 0);
+  mbedtls_md_starts(&ctx);
   size_t done = 0;
   int lastPct = -1;
   bool writeOk = true;
   code = get(UPD_BASE + app, [&](const uint8_t * d, size_t n, size_t total) {
     if (fwrite(d, 1, n, f) != n) { writeOk = false; return false; }
-    mbedtls_sha256_update_ret(&ctx, d, n);
+    mbedtls_md_update(&ctx, d, n);
     done += n;
     int pct = 15 + (int)((uint64_t)done * 80 / (total ? total : size));
     if (pct != lastPct) { lastPct = pct; char m[80]; snprintf(m, sizeof(m), viaBrowser ? "Downloading TidyOS %s through your browser ... %u KB" : "Downloading TidyOS %s ... %u KB", ver.c_str(), (unsigned)(done / 1024)); status(m, pct); }
@@ -455,7 +457,8 @@ void updateRun(void (*status)(const char * msg, int percent))
   });
   fclose(f);
   uint8_t h[32];
-  mbedtls_sha256_finish_ret(&ctx, h);
+  mbedtls_md_finish(&ctx, h);
+  mbedtls_md_free(&ctx);
   if (code != 200 || !writeOk || (long)done != size || hexOf(h) != sha) {
     remove(binPath.c_str());
     if (code == -1 && s_lastErr[0]) snprintf(b, sizeof(b), "Download failed: %.70s", s_lastErr);
