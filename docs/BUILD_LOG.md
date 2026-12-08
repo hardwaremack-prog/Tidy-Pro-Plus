@@ -752,7 +752,7 @@ valid (checksum + validation hash valid, entry 0x4ff02706).
 - `boot_app0.bin` — md5 `e6327541e2dc394ca2c3b3280ac0f39f` (unchanged)
 - Plus `.elf` (md5 `af8e0ed1bba75b7dfd517b44f0669888`).
 
-Source changes pushed to the fork (commit TBD, `esp32-p4` branch):
+Source changes pushed to the fork (commit `152eb78d`, `esp32-p4` branch):
 `source/TidyOSPro/core.cpp` (version print + diagnostics) and
 `docs/BUILD_LOG.md` (this section). Binaries are NOT in the repo — Wayne
 must flash the v3 files himself (esptool, or upload them to `firmware/` and
