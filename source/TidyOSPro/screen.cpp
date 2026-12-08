@@ -16,7 +16,7 @@
 #include <DNSServer.h>
 #include "freertos/stream_buffer.h"
 #include "lwip/sockets.h"
-#include "mbedtls/sha1.h"
+#include "mbedtls/md.h"   // SHA-1 via the generic md API (mbedtls 3.x removed the public sha1.h)
 #include "mbedtls/base64.h"
 #include "fabgl.h"
 #include "core.h"
@@ -974,7 +974,7 @@ static void handleHttp(WiFiClient c, const std::string & req)
     std::string src = key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
     unsigned char sha[20], b64[40];
     size_t olen = 0;
-    mbedtls_sha1_ret((const unsigned char *)src.data(), src.size(), sha);
+    mbedtls_md(mbedtls_md_info_from_type(MBEDTLS_MD_SHA1), (const unsigned char *)src.data(), src.size(), sha);
     mbedtls_base64_encode(b64, sizeof(b64), &olen, sha, 20);
     std::string resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ";
     resp.append((const char *)b64, olen);
@@ -1142,7 +1142,7 @@ static void apNetConfig()
   if (!ap) return;
   s_netMode = !s_captive && !gSet.hotspotCell;
   esp_netif_dhcps_stop(ap);
-  dhcps_offer_t give = (s_captive || s_netMode) ? 1 : 0;   // captive / "devices reach TidyOS": gateway + DNS = the board
+  uint8_t give = (s_captive || s_netMode) ? 1 : 0;   // captive / "devices reach TidyOS": gateway + DNS = the board
   esp_netif_dhcps_option(ap, ESP_NETIF_OP_SET, ESP_NETIF_ROUTER_SOLICITATION_ADDRESS, &give, sizeof(give));
   esp_netif_dhcps_option(ap, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER, &give, sizeof(give));
   if (give) {
@@ -1228,7 +1228,7 @@ static void apStart()
     esp_netif_t * apif = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
     if (apif) {
       esp_netif_dhcps_stop(apif);
-      dhcps_offer_t none = 0;
+      uint8_t none = 0;
       esp_netif_dhcps_option(apif, ESP_NETIF_OP_SET, ESP_NETIF_ROUTER_SOLICITATION_ADDRESS, &none, sizeof(none));
       esp_netif_dhcps_option(apif, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER, &none, sizeof(none));
       esp_netif_dhcps_start(apif);

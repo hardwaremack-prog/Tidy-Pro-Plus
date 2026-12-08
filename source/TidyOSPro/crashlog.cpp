@@ -8,7 +8,9 @@
 #include "esp_system.h"
 #include "esp_private/panic_internal.h"
 #include "esp_debug_helpers.h"
-#include "xtensa/xtensa_context.h"
+#if defined(CONFIG_IDF_TARGET_ESP32) || defined(CONFIG_IDF_TARGET_ESP32S2) || defined(CONFIG_IDF_TARGET_ESP32S3)
+#include "xtensa/xtensa_context.h"   // Xtensa only; P4 (RISC-V) has no Xtensa exception frame
+#endif
 #include "crashlog.h"
 #include "config.h"
 
@@ -27,6 +29,27 @@ static RTC_NOINIT_ATTR CrashRec s_rec;
 volatile uint32_t gHeapSnap = 0, gMinHeapSnap = 0;   // refreshed twice a second (led.cpp)
 static std::string s_text;
 
+#if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 0, 0)
+// Arduino core 3.x+ owns __wrap_esp_panic_handler itself (esp32-hal-misc.c) and calls a
+// registered handler, so we register our recorder instead of defining the wrap.
+static void onPanic(arduino_panic_info_t * info, void *)
+{
+  s_rec.magic = CRASH_MAGIC;
+  s_rec.core = info->core;
+  s_rec.heap = gHeapSnap;
+  s_rec.minHeap = gMinHeapSnap;
+  s_rec.upSec = (uint32_t)(esp_timer_get_time() / 1000000);
+  const char * r = info->reason;
+  int i = 0;
+  if (r) for (; i < 47 && r[i]; ++i) s_rec.reason[i] = r[i];
+  s_rec.reason[i] = 0;
+  s_rec.n = 0;
+  // (the core hands us the return-address chain; copy the first 12)
+  for (unsigned k = 0; k < info->backtrace_len && s_rec.n < 12; ++k)
+    s_rec.pc[s_rec.n++] = (uint32_t)info->backtrace[k];
+}
+#else
+// Arduino core 2.x: wrap the panic handler ourselves.
 extern "C" {
 void __real_esp_panic_handler(panic_info_t * info);
 #ifdef TIDYOS_HTML5
@@ -44,6 +67,7 @@ void __wrap_esp_panic_handler(panic_info_t * info)
   if (r) for (; i < 47 && r[i]; ++i) s_rec.reason[i] = r[i];
   s_rec.reason[i] = 0;
   s_rec.n = 0;
+#if defined(CONFIG_IDF_TARGET_ESP32) || defined(CONFIG_IDF_TARGET_ESP32S2) || defined(CONFIG_IDF_TARGET_ESP32S3)
   if (info->frame) {
     const XtExcFrame * f = (const XtExcFrame *)info->frame;
     esp_backtrace_frame_t fr = { (uint32_t)f->pc, (uint32_t)f->a1, (uint32_t)f->a0, f };
@@ -51,12 +75,18 @@ void __wrap_esp_panic_handler(panic_info_t * info)
     while (s_rec.n < 12 && fr.next_pc && esp_backtrace_get_next_frame(&fr))
       s_rec.pc[s_rec.n++] = fr.pc;
   }
+#endif
+  // (P4/RISC-V: no frame walk yet — the reason, heap and uptime are still recorded.)
   __real_esp_panic_handler(info);
 }
 }
+#endif
 
 void crashBegin()
 {
+#if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 0, 0)
+  set_arduino_panic_handler(onPanic, nullptr);   // (core 3.x+: the core owns the wrap)
+#endif
   esp_reset_reason_t rr = esp_reset_reason();
   bool crashed = rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT || rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT;
   // (the dual-boot board restarts through the boot menu after a crash, so TidyOS then starts with a software

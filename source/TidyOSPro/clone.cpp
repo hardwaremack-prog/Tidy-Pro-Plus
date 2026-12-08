@@ -22,7 +22,7 @@
 #include <esp_partition.h>
 #include <esp_flash.h>
 #include <esp_ota_ops.h>
-#include "mbedtls/md5.h"
+#include "mbedtls/md.h"   // MD5 via the generic md API (mbedtls 3.x removed the public md5.h)
 #include <string>
 #include <vector>
 #include <mutex>
@@ -186,14 +186,16 @@ static bool writeRegion(const Region & r, uint32_t & doneAll, uint32_t totalAll)
   uint8_t m[16]; putU32(m, r.addr); putU32(m + 4, r.len); putU32(m + 8, 0); putU32(m + 12, 0);
   std::vector<uint8_t> out;
   if (!command(0x13, m, 16, 8000 + r.len / 1024 * 20, 0, &out) || out.size() < 32) { say("Couldn't check %s on the other board.", r.what); return false; }
-  mbedtls_md5_context ctx; mbedtls_md5_init(&ctx); mbedtls_md5_starts_ret(&ctx);
+  // (MD5 via the generic md API: mbedtls 3.x removed the public md5.h)
+  mbedtls_md_context_t ctx; mbedtls_md_init(&ctx);
+  mbedtls_md_setup(&ctx, mbedtls_md_info_from_type(MBEDTLS_MD_MD5), 0); mbedtls_md_starts(&ctx);
   static uint8_t buf[4096];
   for (uint32_t off = 0; off < r.len; off += sizeof(buf)) {
     uint32_t n = std::min<uint32_t>(sizeof(buf), r.len - off);
     if (r.erasedFill) memset(buf, 0xFF, n); else esp_flash_read(nullptr, buf, r.addr + off, n);
-    mbedtls_md5_update_ret(&ctx, buf, n);
+    mbedtls_md_update(&ctx, buf, n);
   }
-  uint8_t h[16]; mbedtls_md5_finish_ret(&ctx, h); mbedtls_md5_free(&ctx);
+  uint8_t h[16]; mbedtls_md_finish(&ctx, h); mbedtls_md_free(&ctx);
   char hex[33]; for (int i = 0; i < 16; ++i) sprintf(hex + i * 2, "%02x", h[i]);
   std::string theirs;
   if (out.size() >= 36) theirs.assign((const char *)out.data(), 32);           // ROM: 32 hex characters

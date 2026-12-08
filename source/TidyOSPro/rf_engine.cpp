@@ -3,7 +3,7 @@
 #include "config.h"
 #include "rf_engine.h"
 #include <esp_timer.h>
-#ifdef TIDYOS_V4
+#if TIDYOS_LORA
 #include <SPI.h>
 #include <RadioLib.h>
 #include <Preferences.h>
@@ -717,7 +717,7 @@ bool gnssFixed() { std::lock_guard<std::mutex> lk(gMx); return gGnss.fix; }
 bool gnssPresent() { return rf::gnssStart(); }
 bool gnssAlreadyFound() { return rf::gnssRunning(); }
 
-#else   // not a V4: no radio
+#else   // no LoRa radio (P4, or -DTIDY_LORA=0): stubs, so the RF apps and mesh compile but report no radio
 namespace rf {
 Settings gSettings; Spectrum * gSpec = nullptr; Listen * gListen = nullptr; Gnss gGnss; std::mutex gMx;
 bool begin() { return false; }

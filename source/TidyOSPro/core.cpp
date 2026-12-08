@@ -19,7 +19,9 @@
 #include <SD.h>
 #include <SD_MMC.h>
 #include "driver/gpio.h"
-#include "esp_bt.h"
+#ifndef CONFIG_IDF_TARGET_ESP32P4
+#include "esp_bt.h"   // (P4 has no Bluetooth: no esp_bt.h at all)
+#endif
 #include "esp_freertos_hooks.h"
 #include "core.h"
 #include "stream.h"
@@ -1050,7 +1052,11 @@ public:
           rf::powerDown();                          // radio, its amplifier, GPS and the OLED's power off too
           rtc_gpio_pullup_en(GPIO_NUM_0);           // PRG reads high until pressed
 #endif
+#ifdef CONFIG_IDF_TARGET_ESP32P4
+          esp_sleep_enable_ext1_wakeup(1ULL << GPIO_NUM_0, ESP_EXT1_WAKEUP_ALL_LOW);   // P4: no ext0 wakeup; BOOT (GPIO 0) via ext1
+#else
           esp_sleep_enable_ext0_wakeup(GPIO_NUM_0, 0);   // the BOOT (PRG) button wakes it
+#endif
           esp_deep_sleep_start();
         }
 #endif
@@ -1461,7 +1467,7 @@ template <class C>
 static BitmappedDisplayController * tryMode(size_t fbBytes, size_t margin = 60000)
 {
   size_t freeMem = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-#ifdef TIDYOS_V4
+#if defined(TIDYOS_V4) || defined(TIDYOS_P4)
   if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) > 200000) { freeMem = heap_caps_get_free_size(MALLOC_CAP_SPIRAM); margin = 0; }   // screen goes in PSRAM
 #endif
   Serial.printf("[TidyOS] free %u, need %u\n", (unsigned)freeMem, (unsigned)(fbBytes + margin));
@@ -1493,8 +1499,8 @@ static void startDisplay()
   if (want == 0) want = 2;  // V3 (no PSRAM): black & white unless asked - the 4-colour screen leaves too little for the hotspot's web page
 #endif
 #ifdef TIDYOS_HTML5
-#ifdef TIDYOS_V4
-  if (want == 0) want = heap_caps_get_free_size(MALLOC_CAP_SPIRAM) > 200000 ? 8 : 4;   // V4: PSRAM holds the screen, so 8 colours cost nothing
+#if defined(TIDYOS_V4) || defined(TIDYOS_P4)
+  if (want == 0) want = heap_caps_get_free_size(MALLOC_CAP_SPIRAM) > 200000 ? 8 : 4;   // V4 / P4: PSRAM holds the screen, so 8 colours cost nothing
 #endif
   if (want == 0) want = 4;  // HTML5: 4 colours unless asked for 8 - leaves ~38 KB more for Wi-Fi and apps
 #endif
@@ -1573,6 +1579,8 @@ SPIClass gSharedSpi(FSPI);          // XIAO: the card and the LoRa radio share D
 #define SD_SPI_END()                // (never stopped: the radio uses it too)
 #elif defined(TIDYOS_V4)
 static SPIClass s_sdSpi(FSPI);      // the LoRa radio has HSPI
+#elif defined(TIDYOS_P4)
+static SPIClass s_sdSpi(FSPI);      // P4: unused (the TF slot is SDMMC, not SPI) but mountSD() still references it
 #else
 static SPIClass s_sdSpi(VSPI);
 #endif
@@ -1627,9 +1635,32 @@ static bool mountMMC()
   return false;
 }
 
+// P4 (7B): the TF slot is SDMMC slot 0, 4-bit, on the board variant's IOMUX pins (39-44),
+// powered by the P4's on-chip LDO. The generic ESP32P4 Dev Module pins match the 7B, so
+// no setPins() call — plain SD_MMC.begin() with defaults, proven by the Phase 0 spike.
+static bool mountP4MMC()
+{
+  struct { bool oneBit; int khz; const char * what; } tries[] = {
+    { false, SDMMC_FREQ_HIGHSPEED, "P4 7B TF slot (SDMMC slot 0, 4-bit, 40 MHz)" },
+    { false, SDMMC_FREQ_DEFAULT,   "P4 7B TF slot (SDMMC slot 0, 4-bit, 20 MHz)" },
+    { true,  SDMMC_FREQ_DEFAULT,   "P4 7B TF slot (SDMMC slot 0, 1-bit)" } };
+  for (auto & t : tries) {
+    if (SD_MMC.begin(SD_MOUNT, t.oneBit, false, t.khz, 2) && SD_MMC.cardType() != CARD_NONE) {
+      gSDWiring = t.what; s_sdMmc = true;
+      Serial.printf("[TidyOS] SD card found on %s (%llu MB)\n", t.what, SD_MMC.cardSize() >> 20);
+      return true;
+    }
+    SD_MMC.end();
+  }
+  Serial.println("[TidyOS] no SD card on the P4 TF slot");
+  return false;
+}
+
 static bool mountAnySD()
 {
-#if defined(TIDYOS_XIAO)
+#if defined(TIDYOS_P4)
+  return mountP4MMC();
+#elif defined(TIDYOS_XIAO)
   pinMode(LORA_NSS, OUTPUT); digitalWrite(LORA_NSS, HIGH);    // the radio keeps off the shared bus while the card is looked for
   return mountSD(SD_MISO, SD_MOSI, SD_CLK, SD_CS, "XIAO (CS D7, shares D8 / D9 / D10 with the radio)");
 #elif defined(TIDYOS_V3)
@@ -2305,9 +2336,9 @@ SET_LOOP_TASK_STACK_SIZE(16 * 1024);   // the desktop and every app run in the l
 
 void setup()
 {
-#if defined(TIDYOS_HTML5) && !defined(TIDYOS_XIAO)
+#if defined(TIDYOS_HTML5) && !defined(TIDYOS_XIAO) && !defined(CONFIG_IDF_TARGET_ESP32P4)
   esp_bt_controller_mem_release(ESP_BT_MODE_BTDM);   // no Bluetooth in this edition: give its RAM to apps
-#endif                                               // (XIAO: Bluetooth keyboard + mouse for its VGA monitor)
+#endif                                               // (XIAO: Bluetooth keyboard + mouse for its VGA monitor; P4: no BT at all)
   Serial.setRxBufferSize(6144);   // room for a whole line from the flasher's "Copy files over USB" (256 drops bytes)
   Serial.begin(115200);
   delay(200);

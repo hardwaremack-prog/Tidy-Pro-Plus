@@ -2,8 +2,7 @@
 // Opens and saves the same .latch vault files as the Latch web app: a JSON envelope with
 // PBKDF2-SHA256 key derivation and AES-256-GCM encryption. (included at the end of apps.cpp)
 #include "mbedtls/md.h"
-#include "mbedtls/pkcs5.h"
-#include "mbedtls/gcm.h"
+#include "psa/crypto.h"   // AES-256-GCM via PSA Crypto (mbedtls 3.x moved gcm.h to a private header)
 #include "mbedtls/base64.h"
 #include "esp_random.h"
 #include <Preferences.h>
@@ -235,16 +234,77 @@ static std::string vaultJson(const LVault & v)
   return o + "}";
 }
 
+// HMAC-SHA256. mbedtls 3.x hid the md.h HMAC helpers behind a private-identifiers
+// guard, so this is the standard HMAC construction on the public streaming md API.
+static int hmacSha256(const unsigned char * key, size_t keyLen,
+                      const unsigned char * msg, size_t msgLen, unsigned char * out)
+{
+  const mbedtls_md_info_t * info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+  uint8_t k[64] = {0};
+  if (keyLen > 64) {
+    if (mbedtls_md(info, key, keyLen, k) != 0) return -1;   // long key: hash it first
+  } else if (keyLen > 0) {
+    memcpy(k, key, keyLen);
+  }
+  uint8_t pad[64], inner[32];
+  mbedtls_md_context_t md;
+  mbedtls_md_init(&md);
+  int rc = mbedtls_md_setup(&md, info, 0);
+  if (!rc) {   // inner = SHA256((k ^ 0x36) || msg)
+    for (int i = 0; i < 64; ++i) pad[i] = k[i] ^ 0x36;
+    rc = mbedtls_md_starts(&md);
+    if (!rc) rc = mbedtls_md_update(&md, pad, 64);
+    if (!rc) rc = mbedtls_md_update(&md, msg, msgLen);
+    if (!rc) rc = mbedtls_md_finish(&md, inner);
+  }
+  if (!rc) {   // outer = SHA256((k ^ 0x5c) || inner)
+    for (int i = 0; i < 64; ++i) pad[i] = k[i] ^ 0x5c;
+    rc = mbedtls_md_starts(&md);
+    if (!rc) rc = mbedtls_md_update(&md, pad, 64);
+    if (!rc) rc = mbedtls_md_update(&md, inner, 32);
+    if (!rc) rc = mbedtls_md_finish(&md, out);
+  }
+  mbedtls_md_free(&md);
+  return rc;
+}
+
+// PBKDF2-HMAC-SHA256. mbedtls 3.x removed the public pkcs5.h (the function moved to a
+// private header), so this is the same derivation on the HMAC above.
+// .latch vaults are unchanged: same password, salt, iteration count and 32-byte key.
+static int pbkdf2HmacSha256(const unsigned char * pw, size_t pwLen,
+                            const unsigned char * salt, size_t saltLen,
+                            uint32_t iter, uint32_t keyLen, unsigned char * out)
+{
+  const size_t hlen = 32;   // SHA-256 output
+  uint8_t u[32], v[32], t[32], msg[36];   // msg holds salt (<=16) + 4-byte block index
+  for (uint32_t block = 1; keyLen > 0; ++block) {
+    memcpy(msg, salt, saltLen);   // U1 = HMAC(pw, salt || block)
+    msg[saltLen + 0] = (uint8_t)(block >> 24);
+    msg[saltLen + 1] = (uint8_t)(block >> 16);
+    msg[saltLen + 2] = (uint8_t)(block >> 8);
+    msg[saltLen + 3] = (uint8_t)block;
+    int rc = hmacSha256(pw, pwLen, msg, saltLen + 4, u);
+    if (rc) return rc;
+    memcpy(t, u, hlen);
+    for (uint32_t i = 1; i < iter; ++i) {   // Un = HMAC(pw, U(n-1)); T ^= Un
+      rc = hmacSha256(pw, pwLen, u, hlen, v);
+      if (rc) return rc;
+      memcpy(u, v, hlen);
+      for (size_t k = 0; k < hlen; ++k) t[k] ^= u[k];
+    }
+    size_t n = keyLen < hlen ? keyLen : hlen;
+    memcpy(out, t, n);
+    out += n; keyLen -= n;
+  }
+  return 0;
+}
+
 // ---- crypto (the slow part, PBKDF2, runs on its own task so the screen keeps working)
 struct KdfJob { std::string pw; uint8_t salt[16]; size_t saltLen; uint32_t iter; uint8_t key[32]; volatile int done; int err; };
 static void kdfTaskBody(void * arg)
 {
   auto j = (KdfJob *)arg;
-  mbedtls_md_context_t md;
-  mbedtls_md_init(&md);
-  j->err = mbedtls_md_setup(&md, mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), 1);
-  if (!j->err) j->err = mbedtls_pkcs5_pbkdf2_hmac(&md, (const unsigned char *)j->pw.data(), j->pw.size(), j->salt, j->saltLen, j->iter, 32, j->key);
-  mbedtls_md_free(&md);
+  j->err = pbkdf2HmacSha256((const unsigned char *)j->pw.data(), j->pw.size(), j->salt, j->saltLen, j->iter, 32, j->key);
   j->done = 1;
   return;
 }
@@ -312,15 +372,37 @@ static bool deriveKeyUI(const std::string & pw, const uint8_t * salt, size_t sal
   return ok;
 }
 
+// AES-256-GCM, 12-byte IV, 16-byte tag, no additional data — the same cipher the
+// .latch vault format uses. Written on the public one-shot PSA Crypto AEAD API
+// (mbedtls 3.x moved gcm.h to a private header). Vaults are unchanged.
+// (One-shot PSA appends the tag to the ciphertext, so a temp buffer holds both.)
 static bool gcmRun(bool enc, const uint8_t * key, const uint8_t * iv, const uint8_t * in, size_t n, uint8_t * out, uint8_t * tag)
 {
-  mbedtls_gcm_context g;
-  mbedtls_gcm_init(&g);
-  int r = mbedtls_gcm_setkey(&g, MBEDTLS_CIPHER_ID_AES, key, 256);
-  if (!r) r = enc ? mbedtls_gcm_crypt_and_tag(&g, MBEDTLS_GCM_ENCRYPT, n, iv, 12, nullptr, 0, in, out, 16, tag)
-                  : mbedtls_gcm_auth_decrypt(&g, n, iv, 12, nullptr, 0, tag, 16, in, out);
-  mbedtls_gcm_free(&g);
-  return r == 0;
+  static bool psaInit = false;
+  if (!psaInit) { if (psa_crypto_init() != PSA_SUCCESS) return false; psaInit = true; }
+  psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
+  psa_set_key_usage_flags(&attr, enc ? PSA_KEY_USAGE_ENCRYPT : PSA_KEY_USAGE_DECRYPT);
+  psa_set_key_algorithm(&attr, PSA_ALG_GCM);
+  psa_set_key_type(&attr, PSA_KEY_TYPE_AES);
+  mbedtls_svc_key_id_t kid = MBEDTLS_SVC_KEY_ID_INIT;
+  if (psa_import_key(&attr, key, 32, &kid) != PSA_SUCCESS) return false;
+  bool ok = false;
+  uint8_t * tmp = (uint8_t *)malloc(n + 16);
+  if (tmp) {
+    size_t len = 0;
+    psa_status_t st;
+    if (enc) {
+      st = psa_aead_encrypt(kid, PSA_ALG_GCM, iv, 12, nullptr, 0, in, n, tmp, n + 16, &len);
+      if (st == PSA_SUCCESS && len == n + 16) { memcpy(out, tmp, n); memcpy(tag, tmp + n, 16); ok = true; }
+    } else {
+      memcpy(tmp, in, n); memcpy(tmp + n, tag, 16);
+      st = psa_aead_decrypt(kid, PSA_ALG_GCM, iv, 12, nullptr, 0, tmp, n + 16, out, n, &len);
+      if (st == PSA_SUCCESS && len == n) ok = true;
+    }
+    free(tmp);
+  }
+  psa_destroy_key(kid);
+  return ok;
 }
 
 // a password box (shows dots); returns false on Cancel

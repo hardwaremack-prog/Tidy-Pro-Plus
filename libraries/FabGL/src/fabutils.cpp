@@ -38,6 +38,9 @@ extern "C" {
 }
 #include "esp_vfs_fat.h"
 #include "esp_task_wdt.h"
+#if CONFIG_IDF_TARGET_ESP32P4
+#include "esp_private/esp_clk.h"   // esp_clk_apb_freq() (used by getApbFrequency on P4)
+#endif
 #include "driver/sdspi_host.h"
 #include "sdmmc_cmd.h"
 #include "esp_spiffs.h"
@@ -183,6 +186,34 @@ ChipPackage getChipPackage()
 
 
 ////////////////////////////////////////////////////////////////////////////////////////////
+#if CONFIG_IDF_TARGET_ESP32P4
+// P4 / core 4.x (IDF 6): adc1_channel_t and ADC1_CHANNEL_x were removed;
+// the new type is adc_channel_t with ADC_CHANNEL_x. The ADC1_CHANNEL_x_GPIO_NUM
+// macros still exist in soc/adc_channel.h.
+adc_channel_t ADC1_GPIO2Channel(gpio_num_t gpio)
+{
+  switch (gpio) {
+    case ADC1_CHANNEL_0_GPIO_NUM:
+      return ADC_CHANNEL_0;
+    case ADC1_CHANNEL_1_GPIO_NUM:
+      return ADC_CHANNEL_1;
+    case ADC1_CHANNEL_2_GPIO_NUM:
+      return ADC_CHANNEL_2;
+    case ADC1_CHANNEL_3_GPIO_NUM:
+      return ADC_CHANNEL_3;
+    case ADC1_CHANNEL_4_GPIO_NUM:
+      return ADC_CHANNEL_4;
+    case ADC1_CHANNEL_5_GPIO_NUM:
+      return ADC_CHANNEL_5;
+    case ADC1_CHANNEL_6_GPIO_NUM:
+      return ADC_CHANNEL_6;
+    case ADC1_CHANNEL_7_GPIO_NUM:
+      return ADC_CHANNEL_7;
+    default:
+      return ADC_CHANNEL_0;
+  }
+}
+#else
 adc1_channel_t ADC1_GPIO2Channel(gpio_num_t gpio)
 {
   switch (gpio) {
@@ -206,6 +237,7 @@ adc1_channel_t ADC1_GPIO2Channel(gpio_num_t gpio)
       return ADC1_CHANNEL_0;
   }
 }
+#endif
 
 
 ////////////////////////////////////////////////////////////////////////////////////////////
@@ -213,7 +245,12 @@ adc1_channel_t ADC1_GPIO2Channel(gpio_num_t gpio)
 void configureGPIO(gpio_num_t gpio, gpio_mode_t mode)
 {
   #ifndef FABGL_EMULATED
+  #if CONFIG_IDF_TARGET_ESP32P4
+  // P4: PIN_FUNC_SELECT / GPIO_PIN_MUX_REG do not exist; gpio_reset_pin selects the GPIO function
+  gpio_reset_pin(gpio);
+  #else
   PIN_FUNC_SELECT(GPIO_PIN_MUX_REG[gpio], PIN_FUNC_GPIO);
+  #endif
   gpio_set_direction(gpio, mode);
   #endif
 }
@@ -224,9 +261,15 @@ void configureGPIO(gpio_num_t gpio, gpio_mode_t mode)
 #ifndef FABGL_EMULATED
 uint32_t getApbFrequency()
 {
+#if CONFIG_IDF_TARGET_ESP32P4
+  // IDF 6: rtc_cpu_freq_config_t.div is now a hal_utils_clk_div_t struct, not a number,
+  // so the old source_freq/div arithmetic no longer compiles. Use the IDF API directly.
+  return (uint32_t) esp_clk_apb_freq();
+#else
   rtc_cpu_freq_config_t conf;
   rtc_clk_cpu_freq_get_config(&conf);
   return conf.freq_mhz >= 80 ? 80000000 : (conf.source_freq_mhz * 80000000 / conf.div);
+#endif
 }
 #endif
 
@@ -1190,7 +1233,13 @@ bool FileBrowser::format(DriveType driveType, int drive)
 
 bool FileBrowser::format(DriveType driveType, int drive)
 {
+#if FABGL_ESP_IDF_VERSION >= FABGL_ESP_IDF_VERSION_VAL(5, 0, 0)
+  // IDF 5+: esp_task_wdt_init takes a config struct, not (timeout_seconds, panic)
+  esp_task_wdt_config_t wdt_cfg = { .timeout_ms = 45000, .idle_core_mask = (uint32_t)((1 << portNUM_PROCESSORS) - 1), .trigger_panic = false };
+  esp_task_wdt_init(&wdt_cfg);
+#else
   esp_task_wdt_init(45, false);
+#endif
 
   if (driveType == DriveType::SDCard && s_SDCardMounted) {
 
@@ -1210,7 +1259,13 @@ bool FileBrowser::format(DriveType driveType, int drive)
     }
 
     // make filesystem
+#if FABGL_ESP_IDF_VERSION >= FABGL_ESP_IDF_VERSION_VAL(5, 0, 0)
+    // FatFs R0.15 (IDF 5+): f_mkfs takes a MKFS_PARM struct, not (opt, au_size) ints
+    MKFS_PARM mkfs_parm = { .fmt = FM_ANY, .n_fat = 0, .align = 0, .n_root = 0, .au_size = 16 * 1024 };
+    if (f_mkfs(drv, &mkfs_parm, buffer, FF_MAX_SS) != FR_OK) {
+#else
     if (f_mkfs(drv, FM_ANY, 16 * 1024, buffer, FF_MAX_SS) != FR_OK) {
+#endif
       free(buffer);
       return false;
     }

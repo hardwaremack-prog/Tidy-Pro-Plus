@@ -17,6 +17,8 @@
   #define LED_PIN -1              // V4-R8: no LED the program may use
 #elif defined(TIDYOS_V4)
   #define LED_PIN PIN_LED         // V4: white LED, GPIO 35
+#elif defined(TIDYOS_P4)
+  #define LED_PIN -1              // P4 boards: no status LED the program may use
 #else
   #define LED_PIN 2
 #endif
@@ -27,8 +29,14 @@ static inline void ledLevel(uint32_t v)      // 0 = off .. 255 = full
 {
   if (LED_PIN < 0) return;
 #ifdef TIDYOS_HTML5
-  if (s_pwm) ledcWrite(LED_CH, v);
-  else
+  if (s_pwm) {
+#if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 0, 0)
+    ledcWrite(LED_PIN, v);   // core 3+: LEDC is pin-based (ledcWrite takes a pin, not a channel)
+#else
+    ledcWrite(LED_CH, v);
+#endif
+    return;
+  }
 #endif
   digitalWrite(LED_PIN, v >= 128 ? HIGH : LOW);   // no PWM: plain on / off
 }
@@ -80,8 +88,12 @@ void ledBegin()
   pinMode(LED_PIN, OUTPUT);
   digitalWrite(LED_PIN, LOW);
 #ifdef TIDYOS_HTML5
+#if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 0, 0)
+  s_pwm = ledcAttach(LED_PIN, 5000, 8);        // fading (core 3+: attach pin, freq, resolution)
+#else
   s_pwm = ledcSetup(LED_CH, 5000, 8) != 0;        // fading
   if (s_pwm) ledcAttachPin(LED_PIN, LED_CH);
+#endif
 #endif                                            // the monitor edition has no IRAM to spare for it: on / off
   ledLevel(0);
   Serial.printf("[TidyOS] status light on GPIO %d (%s), switch %s\n", LED_PIN, s_pwm ? "PWM" : "on/off", gSet.ledOn ? "on" : "off");

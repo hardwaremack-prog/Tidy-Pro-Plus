@@ -12,7 +12,9 @@
 // Music: the ESP32 has no speaker, so in the HTML5 edition the browser plays the music:
 // TidyOS streams the file from the card and tells the page what to play.
 
-#include "esp32/rom/tjpgd.h"
+#ifndef CONFIG_IDF_TARGET_ESP32P4
+#include "esp32/rom/tjpgd.h"   // S3/C3: the ROM's TJpgDec JPEG decoder (the P4 has no ROM tjpgd — see below)
+#endif
 #include "png_read.h"
 #include "screen.h"
 #include "fileserver.h"
@@ -168,6 +170,7 @@ static std::string pvRoom(int w, int h)
   return b;
 }
 
+#ifndef CONFIG_IDF_TARGET_ESP32P4
 // ---- JPEG (tjpgd in the ESP32's ROM)
 struct JpgJob {
   FILE * f;
@@ -200,6 +203,7 @@ static UINT jpgOut(JDEC * jd, void * bitmap, JRECT * r)
         j->stripe[(y - j->stripeTop) * j->w + x] = j->dz.px(x, y, p[0], p[1], p[2]);
   return 1;
 }
+#endif  // !CONFIG_IDF_TARGET_ESP32P4 (JPEG decode)
 
 // decodes a picture into the cache file; returns "" or an error message
 static std::string pvDecode(const std::string & path, int & outW, int & outH, int & srcW, int & srcH)
@@ -212,6 +216,11 @@ static std::string pvDecode(const std::string & path, int & outW, int & outH, in
   std::string err;
   const char * e = fileExt(path.c_str());
   if (!strcmp(e, "jpg") || !strcmp(e, "jpeg")) {
+#ifdef CONFIG_IDF_TARGET_ESP32P4
+    // P4: no ROM TJpgDec, so JPEG can't be decoded on the board (PNG/BMP still work).
+    // "Full colour" in the browser still shows the original JPEG — the browser decodes it.
+    err = "This board can't decode JPEG pictures — save it as PNG.";
+#else
     void * work = malloc(3500);
     if (!work) { fclose(f); return "Not enough memory to open pictures."; }
     JpgJob j; j.f = f; j.out = nullptr; j.stripe = nullptr;
@@ -240,6 +249,7 @@ static std::string pvDecode(const std::string & path, int & outW, int & outH, in
       free(j.stripe);
     }
     free(work);
+#endif
   } else if (!strcmp(e, "png")) {                   // PNG: row by row, shrunk to fit and dithered like the rest
     float sc = 1; int W = 0, H = 0, ow = 0, oh = 0, next = 0;
     uint8_t * line = nullptr; FILE * out = nullptr;

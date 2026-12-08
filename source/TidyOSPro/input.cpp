@@ -4,7 +4,22 @@
 //  - software key repeat (BLE keyboards don't repeat on their own)
 //  - USB serial keyboard for testing (type in the Serial Monitor at 115200)
 
+#include "config.h"   // (defines TIDYOS_HTML5 / TIDYOS_XIAO, which TIDYOS_BLE below depends on)
+
+// Bluetooth LE HID host is only built when the board has Bluetooth AND the edition
+// uses it. The HTML5 edition (browser desktop) uses the browser for keyboard/mouse,
+// except the XIAO which has a VGA monitor and BLE. The P4 boards have no Bluetooth.
+// (Mirrors the s_bleOn runtime flag below; this one is compile-time so the NimBLE
+// library is not needed at all when BLE is off.)
+#if defined(TIDYOS_HTML5) && !defined(TIDYOS_XIAO)
+  #define TIDYOS_BLE 0
+#else
+  #define TIDYOS_BLE 1
+#endif
+
+#if TIDYOS_BLE
 #include <NimBLEDevice.h>
+#endif
 #include <mutex>
 #include "input.h"
 #include "core.h"
@@ -343,6 +358,7 @@ static void postMouse(int dx, int dy, int wheel, uint8_t buttons)
   if (cur.buttons.right  != prev.buttons.right)  send(cur.buttons.right  ? UIEVT_MOUSEBUTTONDOWN : UIEVT_MOUSEBUTTONUP, 3);
 }
 
+#if TIDYOS_BLE
 // ============================================================ connections
 
 struct Conn {
@@ -726,6 +742,36 @@ static void bleTask(void *)
   }
 }
 
+#else  // TIDYOS_BLE == 0: no Bluetooth (P4 / HTML5 without XIAO).
+// Stubs keep the public API compiling; no BLE device can ever appear, so the
+// shared state stays empty and countKind/startScan do nothing.
+struct Conn {
+  HidLayout      layout;
+  bool           kbd = false, mouse = false;
+  uint8_t        keys[16] = {0};
+  int            nkeys = 0;
+  uint8_t        mods = 0;
+  volatile bool  dead = false;
+  std::string    name;
+};
+static std::vector<Conn*> s_conns;
+static std::mutex         s_lock;
+struct Found {
+  std::string addr;
+  std::string name;
+  bool kbd = false, mouse = false, bonded = false;
+};
+static std::vector<Found> s_found;
+static volatile bool      s_pairMode = false;
+static volatile bool      s_scanning = false;
+static volatile int       s_pendingIdx = -1;     // index into s_found to connect to
+static volatile bool      s_havePending = false;
+static std::string        s_status = "No keyboard or mouse yet";
+static int64_t            s_lastScanEndUS = 0;
+static int countKind(bool) { return 0; }
+static void startScan(int, bool) {}
+#endif  // TIDYOS_BLE
+
 // key repeat task
 static void serialStep();
 
@@ -894,17 +940,14 @@ void inputWebReleaseAll()
   if (s_mouse.buttons.left || s_mouse.buttons.right || s_mouse.buttons.middle) postMouse(0, 0, 0, 0);
 }
 
-#if defined(TIDYOS_HTML5) && !defined(TIDYOS_XIAO)
-static const bool s_bleOn = false;
-#else
-static const bool s_bleOn = true;
-#endif
+static const bool s_bleOn = TIDYOS_BLE;   // (defined at the top of this file)
 
 void inputBegin()
 {
   s_mouse.X = SCREEN_W / 2;
   s_mouse.Y = SCREEN_H / 2;
   if (!s_bleOn) { s_status = "Keyboard and mouse: your web browser"; return; }
+#if TIDYOS_BLE
   NimBLEDevice::init("TidyOS");
   NimBLEDevice::setSecurityAuth(true, false, true);              // bond, no MITM, secure connections
   NimBLEDevice::setSecurityIOCap(BLE_HS_IO_NO_INPUT_OUTPUT);       // "Just Works" pairing
@@ -915,6 +958,7 @@ void inputBegin()
   sc->setWindow(60);
   s_mouse.X = SCREEN_W / 2;
   s_mouse.Y = SCREEN_H / 2;
+#endif
 }
 
 void inputAttach(uiApp * app, Keyboard * kbd, BitmappedDisplayController * dc)
@@ -925,7 +969,11 @@ void inputAttach(uiApp * app, Keyboard * kbd, BitmappedDisplayController * dc)
   static bool started = false;
   if (!started) {
     started = true;
-    if (s_bleOn) xTaskCreatePinnedToCore(bleTask, "ble", 8192, nullptr, 3, nullptr, 0);
+    if (s_bleOn) {
+#if TIDYOS_BLE
+      xTaskCreatePinnedToCore(bleTask, "ble", 8192, nullptr, 3, nullptr, 0);
+#endif
+    }
     xTaskCreatePinnedToCore(repeatTask, "keyrep", 4096, nullptr, 4, nullptr, 0);
   }
 #ifdef TIDYOS_HTML5
@@ -959,8 +1007,13 @@ bool inputGetFound(int i, FoundDev & out)
   std::lock_guard<std::mutex> lk(s_lock);
   if (i < 0 || i >= (int)s_found.size()) return false;
   auto & f = s_found[i];
+#if TIDYOS_BLE
   out.name   = f.name.empty() ? f.addr.toString() : f.name;
   out.addr   = f.addr.toString();
+#else
+  out.name   = f.name.empty() ? f.addr : f.name;
+  out.addr   = f.addr;
+#endif
   out.isKbd  = f.kbd;
   out.isMouse= f.mouse;
   out.bonded = f.bonded;
@@ -972,6 +1025,7 @@ void inputPair(int i) { if (s_bleOn) s_pendingIdx = i; }
 void inputForgetAll()
 {
   if (!s_bleOn) { s_status = "Bluetooth is off in the HTML5 edition - your browser is the keyboard and mouse"; return; }
+#if TIDYOS_BLE
   {
     std::lock_guard<std::mutex> lk(s_lock);
     for (auto c : s_conns) if (c->client) c->client->disconnect();
@@ -980,6 +1034,7 @@ void inputForgetAll()
   gSet.btNames = "";
   settingsSave();
   s_status = "Forgot all Bluetooth devices";
+#endif
 }
 
 #include "screen.h"

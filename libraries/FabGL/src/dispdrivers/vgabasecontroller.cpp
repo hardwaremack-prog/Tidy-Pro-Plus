@@ -36,7 +36,9 @@
 
 #include "soc/i2s_struct.h"
 #include "soc/i2s_reg.h"
+#if CONFIG_IDF_TARGET_ESP32
 #include "driver/periph_ctrl.h"
+#endif  // CONFIG_IDF_TARGET_ESP32 (driver/periph_ctrl.h was removed in IDF 6)
 #include "soc/rtc.h"
 
 #include "fabutils.h"
@@ -728,7 +730,7 @@ void VGABaseController::setDMABufferView(int index, int row, int scan, bool isSt
 void volatile * VGABaseController::getDMABuffer(int index, int * length)
 {
   *length = m_DMABuffers[index].length;
-  return m_DMABuffers[index].buf;
+  return (void volatile *) m_DMABuffers[index].buf;   // lldesc_t.buf is const volatile: cast is required (GCC 15)
 }
 
 
