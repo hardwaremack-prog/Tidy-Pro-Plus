@@ -1,0 +1,28 @@
+{
+  "name": "TidyOS Pro for ESP32-P4 (Waveshare 7-inch touch)",
+  "version": "3.6.8",
+  "new_install_prompt_erase": true,
+  "builds": [
+    {
+      "chipFamily": "ESP32-P4",
+      "parts": [
+        {
+          "path": "firmware/TidyOSPro-merged.ino.bootloader.bin",
+          "offset": 8192
+        },
+        {
+          "path": "firmware/TidyOSPro-merged.ino.partitions.bin",
+          "offset": 32768
+        },
+        {
+          "path": "firmware/boot_app0.bin",
+          "offset": 57344
+        },
+        {
+          "path": "firmware/TidyOSPro-merged.ino.bin",
+          "offset": 65536
+        }
+      ]
+    }
+  ]
+}
