@@ -2342,6 +2342,22 @@ void setup()
   Serial.setRxBufferSize(6144);   // room for a whole line from the flasher's "Copy files over USB" (256 drops bytes)
   Serial.begin(115200);
   delay(200);
+  // P4 boot diagnostics (v3): version + early hardware report, printed before any
+  // other init, so a serial log shows exactly how far the app gets even if it hangs later.
+  // (On the P4 the FQBN must disable "USB CDC On Boot", or Serial goes to the USB-JTAG
+  // CDC device instead of UART0 and nothing here is visible on the serial monitor.)
+  Serial.println("\n[TidyOS] TidyOS Pro " TIDYOS_VERSION " (ESP32-P4 port, Phase 1) starting...");
+  Serial.printf("[TidyOS] flash size: %u bytes (%.1f MB)\n", ESP.getFlashChipSize(), ESP.getFlashChipSize() / 1048576.0);
+  Serial.printf("[TidyOS] PSRAM: %u bytes (%.1f MB), free %u\n", ESP.getPsramSize(), ESP.getPsramSize() / 1048576.0, ESP.getFreePsram());
+  Serial.printf("[TidyOS] heap free: %u\n", ESP.getFreeHeap());
+  {
+    const esp_partition_t * fac = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_FACTORY, "tidyos");
+    const esp_partition_t * ota = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, "tidyos_ota");
+    const esp_partition_t * run = esp_ota_get_running_partition();
+    Serial.printf("[TidyOS] factory partition: %s at 0x%x size 0x%x\n", fac ? fac->label : "(none)", fac ? fac->address : 0u, fac ? fac->size : 0u);
+    Serial.printf("[TidyOS] ota_0 partition: %s at 0x%x size 0x%x\n", ota ? ota->label : "(none)", ota ? ota->address : 0u, ota ? ota->size : 0u);
+    Serial.printf("[TidyOS] running partition: %s\n", run ? run->label : "(none)");
+  }
   crashBegin();     // did the last run crash? (Task Manager shows it)
   {                 // why it really started: on a dual-boot V4 the boot menu always starts TidyOS with a restart,
     gResetReason = (int)esp_reset_reason();        // so the menu notes the chip's own reason for us

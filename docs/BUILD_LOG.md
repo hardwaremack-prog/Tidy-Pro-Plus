@@ -635,3 +635,149 @@ still to be confirmed on the board.
 Noted for Phase 2 (not built here): a boot splash screen like RigDeck's
 ("TidyOS-Pro by AC9HP"). It needs the LCD, which is dark in Phase 1 — nothing
 can show until the firmware boots and the LCD is brought up.
+
+## v2 still does not boot — Serial goes to the USB-JTAG CDC, not UART0 (found 2026-12-08, fixed as v3)
+
+Wayne flashed all four v2 files with esptool.py (hash-verified, "Hard resetting
+via RTS pin") and the board still loops identically: ROM loads the second-stage
+bootloader (entry 0x4ff28ed0), then silence, then CHIP_LP_WDT_RESET every ~3 s.
+No bootloader log, no app output. So the partition overflow was real but is NOT
+the whole story.
+
+### Finding 1 (confirmed, build evidence): `Serial` is the USB-JTAG CDC, not UART0
+
+The v2 build was compiled with `ARDUINO_USB_CDC_ON_BOOT=1` +
+`ARDUINO_USB_MODE=1` in all 134 compile units (see
+`build-merged-p4-v2/compile_commands.json`). Those come from the ESP32P4 Dev
+Module board defaults (`boards.txt`: `build.usb_mode=1`,
+`build.cdc_on_boot=1`), and `HardwareSerial.h` then defines
+`#define Serial HWCDCSerial` — the hardware JTAG CDC device, **not** UART0.
+Every `Serial.println` in TidyOS goes to the USB-JTAG CDC port. Wayne's serial
+monitor watches the USB TO UART port (UART0), which only carries the ROM
+messages. **So no app output can ever appear on his monitor, even if the app
+boots perfectly.** The Phase 0 spike has the same property on its core 4.0.0
+build; its success was proven by the hotspot/web page, not by serial output —
+the spike never proved Serial-on-UART0 works. `HWCDC::begin()` does not block
+waiting for a host, so this alone does not explain the reset loop — but it
+makes the loop undiagnosable, because the app's own output is invisible.
+
+Fix (v3): add `CDCOnBoot=default` to the P4 FQBN (`boards.txt`:
+`esp32p4.menu.CDCOnBoot.default.build.cdc_on_boot=0`), so
+`ARDUINO_USB_CDC_ON_BOOT=0` and `Serial` is `Serial0` (UART0). Verified in
+the v3 build: `compile_commands.json` shows `ARDUINO_USB_CDC_ON_BOOT=0` in
+all 134 compile units.
+
+### Finding 2 (narrowed, not yet proven): the ~3 s LP WDT reset loop
+
+The reset itself is real (the ROM messages repeat with `rst:0x10`). What is
+ruled out by analysis:
+- Build config: the v2 FQBN / flash mode (DIO, 80 MHz) / flash size / PSRAM
+  (HEX, 200 MHz) / bootloader log level (ERROR) / console baud (115200) are
+  essentially identical between the spike (boots) and TidyOS (does not). The
+  `CONFIG_ESPTOOLPY_FLASHSIZE="16MB"` quirk in the generated sdkconfig is in
+  BOTH builds (an Arduino core quirk: the sdkconfig is copied from the core,
+  the FQBN FlashSize only reaches esptool's flash args) — not the cause.
+- Images: the v2 app is valid (esptool: checksum + validation hash valid,
+  entry 0x4ff02706, DIO/80m/32MB); the v2 partitions.bin is the P4 table
+  (md5 `a7ec9899…`), the app fits the 4 MB factory slot with 1.6 MB to spare,
+  no overlaps; the ROM loads the v2 bootloader (entry 0x4ff28ed0 matches).
+- Global constructors: all trivial (`Settings`, `Preferences`, `TidyApp` has
+  no constructor, `Gnss` is a plain struct, `std::mutex`, `SPIClass`,
+  `WiFiServer`/`WiFiUDP`, U8G2). `crashBegin()` / `ledBegin()` (LED_PIN is -1
+  on P4) / `initArduino()` (PSRAM heap add, NVS init) are standard and safe.
+- The second-stage bootloader is the same configuration that boots the spike,
+  so a bootloader-side hang is unlikely; the hang is most likely in the app
+  before `setup()` completes — but without Serial on UART0 there was no way
+  to see how far it gets.
+
+What v3 proves: with Serial on UART0 and the version print + diagnostics as
+the first thing in `setup()`, Wayne's next serial log shows exactly how far
+the app gets. If v3 prints the version + diagnostics and then stops, the hang
+is later in `setup()` (Wi-Fi / FabGL / SD / web screen) and can be bisected
+from there. If v3 prints nothing even on UART0, the hang is before `setup()`
+(bootloader, IDF init, or global constructors).
+
+### Job 1 — version print on startup (Wayne's request, in v3)
+
+`core.cpp` `setup()`: immediately after `Serial.begin(115200)` (before
+`crashBegin()`, the Preferences read, `ledBegin()`, Wi-Fi/C6, FabGL, SD, or
+any other init) it now prints:
+`[TidyOS] TidyOS Pro 3.6.8 (ESP32-P4 port, Phase 1) starting...`
+(built from `TIDYOS_VERSION`, existing `[TidyOS]` log style), followed by
+early diagnostics, also before any heavy init:
+- flash size (`ESP.getFlashChipSize()`), PSRAM size + free
+  (`ESP.getPsramSize()` / `ESP.getFreePsram()`), heap free
+- partition summary: factory `tidyos` offset/size, ota_0 `tidyos_ota`
+  offset/size, running partition (via `esp_partition_find_first` /
+  `esp_ota_get_running_partition()`; headers already included).
+The existing later `[TidyOS Pro] 3.6.8 (...) starting` line is kept unchanged.
+
+### v3 build (core 4.0.0, same as v2 plus the two FQBN changes)
+
+FQBN:
+`esp32:esp32:esp32p4:ChipVariant=prev3,PSRAM=enabled,FlashSize=32M,PartitionScheme=app5M_fat24M_32MB,CDCOnBoot=default,DebugLevel=info,UploadSpeed=921600`
+`CDCOnBoot=default` → Serial on UART0 (above). `DebugLevel=info` →
+`CORE_DEBUG_LEVEL=3` (app IDF logs at INFO; verified in
+`compile_commands.json`). Note: the bootloader log level stays ERROR — the
+build's sdkconfig is copied verbatim from the core
+(`platform.txt` prebuild hook), so no FQBN option raises it; the bootloader
+still prints ERRORS (e.g. invalid app image / bad partition table) on UART0,
+which is the failure mode that matters. Build path `build-merged-p4-v3`,
+log `build-merged-p4-v3.log`, script `run-p4-v3-build.sh` (same
+swap-partitions-p4.csv dance as v2). **PASS, 0 errors, 0 warnings.**
+Program 2,568,970 bytes (54%), globals 69,176 bytes (21%) — up 50,184 bytes
+from v2 (DebugLevel=info log strings + the diagnostic code). Flash offsets
+unchanged (bootloader 0x2000, partitions 0x8000, boot_app0 0xe000, app
+0x10000), so `manifest-pro-p4.json` needs no change. The v2 partition layout
+is unchanged.
+
+Verified by parsing the new `partitions.bin` and the 32 MB merged image:
+factory `tidyos` 0x10000/0x400000, app magic 0xE9 at 0x10000, app region
+byte-identical to the app binary, ota_0 empty (0xFF), bootloader magic 0xE9
+at 0x2000, no overlaps, flash top 0x1F20000 within 32 MB. The version +
+diagnostic strings are present in the app binary; esptool image-info: app
+valid (checksum + validation hash valid, entry 0x4ff02706).
+
+### Firmware v3 (use this, not v2)
+
+`TidyOSPro/firmware-merged-v3/`:
+- `TidyOSPro-merged.ino.bin` — 2,570,592 bytes, md5
+  `9118cd8d0cb1769f9b806cc362e12cc0`
+- `TidyOSPro-merged.ino.merged.bin` — 32 MB full image, md5
+  `37b65dc8119421a9ee9c373caf3b1e2e`
+- `TidyOSPro-merged.ino.partitions.bin` — md5
+  `a7ec989919774a81702998cb504806b9` (identical to v2 — same table)
+- `TidyOSPro-merged.ino.bootloader.bin` — md5
+  `4167e25ef974c76aec3dcc7cab7853b4` (identical to v2 — same bootloader)
+- `boot_app0.bin` — md5 `e6327541e2dc394ca2c3b3280ac0f39f` (unchanged)
+- Plus `.elf` (md5 `af8e0ed1bba75b7dfd517b44f0669888`).
+
+Source changes pushed to the fork (commit TBD, `esp32-p4` branch):
+`source/TidyOSPro/core.cpp` (version print + diagnostics) and
+`docs/BUILD_LOG.md` (this section). Binaries are NOT in the repo — Wayne
+must flash the v3 files himself (esptool, or upload them to `firmware/` and
+use the web flasher). Expected serial output on the USB TO UART monitor at
+115200 (this is the first build whose app output appears there):
+```
+ESP-ROM:esp32p4-eco7-20260109
+... (ROM loads the second-stage bootloader)
+[TidyOS] TidyOS Pro 3.6.8 (ESP32-P4 port, Phase 1) starting...
+[TidyOS] flash size: 33554432 bytes (32.0 MB)
+[TidyOS] PSRAM: 16777216 bytes (16.0 MB), free ...
+[TidyOS] heap free: ...
+[TidyOS] factory partition: tidyos at 0x10000 size 0x400000
+[TidyOS] ota_0 partition: tidyos_ota at 0x410000 size 0x400000
+[TidyOS] running partition: tidyos
+[TidyOS Pro] 3.6.8 (ESP32-P4 7-inch) starting
+... then the existing setup lines, and (if setup completes) the hotspot line:
+[TidyOS] setup hotspot "TidyOS-XXXXXX" (password tidyos123) - open http://10.1.1.250
+```
+If the log stops after the version/diagnostics lines, the hang is in
+`setup()` after that point — report the last line seen. If nothing appears
+after the ROM lines even with v3, the hang is before `setup()` (bootloader /
+IDF init / global constructors). Hardware boot / Wi-Fi / desktop still to be
+confirmed on the board.
+
+Noted for Phase 2 (not built here): a boot splash screen like RigDeck's
+("TidyOS-Pro by AC9HP"). It needs the LCD, which is dark in Phase 1 — nothing
+can show until the firmware boots and the LCD is brought up.
