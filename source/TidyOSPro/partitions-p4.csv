@@ -1,0 +1,16 @@
+# TidyOS Pro for ESP32-P4 (Waveshare ESP32-P4-WIFI6-Touch-LCD-7B, 32 MB flash): TidyOS Pro only.
+# No TidyBoot menu and no The Shelf on P4 (Phase 1): the factory slot IS TidyOS Pro, so the
+# board boots straight into it. The ota_0 slot ("tidyos_ota") is kept for future OTA updates.
+# Data partition names match the S3 tables (ffat, tidyfs, www) so TidyOS Pro's runtime
+# lookups work unchanged. The S3 dual-boot table must NOT be used on P4: its factory slot
+# ("menu", 0x70000 = 448 KB) is far too small for the 2.5 MB TidyOS Pro app, which then
+# overflows into the ota_0 region and the board boot-loops (LP watchdog, no output).
+# Name,   Type, SubType,  Offset,   Size
+nvs,      data, nvs,      0x9000,   0x5000
+otadata,  data, ota,      0xe000,   0x2000
+tidyos,   app,  factory,  0x10000,  0x400000
+tidyos_ota, app, ota_0,   0x410000, 0x400000
+www,      data, spiffs,   0x810000, 0x200000
+tidyfs,   data, spiffs,   0xA10000, 0x100000
+ffat,     data, fat,      0xB10000, 0x1400000
+coredump, data, coredump, 0x1F10000, 0x10000

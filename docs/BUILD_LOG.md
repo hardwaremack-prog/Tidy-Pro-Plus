@@ -345,8 +345,10 @@ All fixes are conditional so the S3 / core 2.0.17 build is unchanged unless note
 #### What is NOT done / still to verify
 
 - **Hardware boot (the real Phase 1 test):** the firmware has not run on a 7B yet.
-  Wayne to flash `TidyOSPro/firmware/TidyOSPro.ino.bin` (or the merged image) and
-  report: serial output at 115200, hotspot up, desktop page at 192.168.4.1.
+  Wayne to flash `TidyOSPro/firmware-merged/TidyOSPro-merged.ino.bin` (or the
+  merged image — see the "Merged branch recompile" section; the pre-merge
+  `TidyOSPro/firmware/TidyOSPro.ino.bin` is superseded) and report: serial
+  output at 115200, hotspot up, desktop page at 192.168.4.1.
 - **S3 regression check: DONE 2026-12-08** — see the "S3 regression compile"
   section below. Both S3 configurations pass (0 errors, 0 warnings) and the
   P4 build still passes after the two conditional fixes. Safe to push.
@@ -472,4 +474,164 @@ for the FabGL patches on core 2.0.17.
   with 0 errors / 0 warnings, and the P4 build still passes after the fixes.
   The P4 port is safe to push (fork-and-push is a separate, not-yet-approved
   step — nothing was pushed in this task).
+- **Merged branch recompile: DONE 2026-12-08** — see the "Merged branch
+  recompile" section below. The pushed `esp32-p4` branch (commit `7414cf4a`,
+  3.6.8 base) builds cleanly on S3 base + full and on P4. The merged P4
+  firmware is the one Wayne should flash.
 - Hardware boot on the 7B is still the outstanding Phase 1 test.
+
+## Merged branch recompile (2026-12-08)
+
+**Result: PASS — all three builds clean, 0 errors, 0 warnings.** The pushed
+`esp32-p4` branch (commit `7414cf4a`, upstream 3.6.8 base) was cloned fresh
+(`~/workspace/tidyos-p4-port/merged-check/`) and compiled from that clone —
+not from the phase1 workspace — so the result reflects exactly what is on
+GitHub. No fixes were needed: the 3-way merge (4 files, zero conflicts)
+introduced no breakage on either board.
+
+### Commands (same as the S3 regression section, except `--libraries` points
+at the clone and the sketch path is the clone's)
+
+S3 base / full (core 2.0.17, config `~/.arduino15-s3.yaml`):
+```
+arduino-cli --config-file ~/.arduino15-s3.yaml compile \
+  --fqbn "esp32:esp32:esp32s3:FlashSize=16M,FlashMode=qio,PSRAM=enabled,USBMode=hwcdc,CDCOnBoot=cdc,CPUFreq=240" \
+  --libraries ~/workspace/tidyos-p4-port/merged-check/libraries \
+  --build-property "compiler.cpp.extra_flags=-DTIDYOS_HTML5" \
+  --build-property "compiler.c.elf.extra_flags=-Wl,--wrap=ff_disk_read -Wl,--wrap=ff_disk_write -Wl,--wrap=esp_panic_handler" \
+  --build-property "upload.maximum_size=3145728" \
+  --build-property "runtime.tools.ctags.path=$HOME/.arduino15/packages/builtin/tools/ctags/5.8-arduino12" \
+  --build-path ~/workspace/tidyos-p4-port/phase1/build-merged-s3 --jobs 1 \
+  ~/workspace/tidyos-p4-port/merged-check/source/TidyOSPro/TidyOSPro.ino
+```
+Full adds `-DTIDY_ALL_APPS=1 -mtext-section-literals` and build path
+`build-merged-s3-full`. P4 (core 4.0.0, default config):
+```
+arduino-cli compile --fqbn "esp32:esp32:esp32p4:ChipVariant=prev3,PSRAM=enabled,FlashSize=32M,PartitionScheme=app5M_fat24M_32MB,UploadSpeed=921600" \
+  --libraries ~/workspace/tidyos-p4-port/merged-check/libraries \
+  --build-path ~/workspace/tidyos-p4-port/phase1/build-merged-p4 --jobs 1 \
+  ~/workspace/tidyos-p4-port/merged-check/source/TidyOSPro/TidyOSPro.ino
+```
+Build logs: `build-merged-s3.log`, `build-merged-s3-full.log`,
+`build-merged-p4.log`. Scripts: `run-merged-builds.sh`,
+`run-merged-s3.sh`.
+
+### Results
+
+| Build | Result | Program | Globals |
+|---|---|---|---|
+| S3 base (V4, core 2.0.17) | PASS, 0 errors, 0 warnings | 2,430,225 B (77% of 3,145,728) | 99,040 B (30%) |
+| S3 full (`-DTIDY_ALL_APPS=1`, core 2.0.17) | PASS, 0 errors, 0 warnings | 2,775,349 B (88% of 3,145,728) | 101,952 B (31%) |
+| P4 (core 4.0.0) | PASS, 0 errors, 0 warnings | 2,518,786 B (53% of 4,718,592) | 69,136 B (21%) |
+
+Sizes vs the pre-merge builds: S3 base +3,116 B, S3 full +3,148 B, P4 +16 B
+— the upstream 3.6.7/3.6.8 changes (MIDI-to-WAV rendering, Wi-Fi status
+line). Globals identical on all three. S3 firmware:
+`build-merged-s3/TidyOSPro.ino.bin` (2,430,640 B, md5
+`6b420f1b11321a57599b21784de39103`),
+`build-merged-s3-full/TidyOSPro.ino.bin` (2,775,760 B, md5
+`80558376e2b84df32ac8a936bf9fe1dd`).
+
+### Toolchain hiccups (environment, not code)
+
+1. `arduino-cli` was not on PATH in the build shell — the script now puts
+   `$HOME/.local/bin` on PATH (`~/.local/bin/arduino-cli`, 1.6.0).
+2. The first S3 runs failed before any compilation with
+   `ModuleNotFoundError: No module named 'serial'` — core 2.0.17's esptool
+   is a Python script and pyserial had been wiped by a VM restart since the
+   S3 regression session. Reinstalled with
+   `pip3 install --break-system-packages pyserial` (3.5); the S3 builds
+   then passed. The P4 build was unaffected (core 4.0.0's esptool 5.3.1 is
+   a PyInstaller binary).
+
+### Firmware to flash (merged branch — use this, not the pre-merge build)
+
+`TidyOSPro/firmware-merged/` (copied from `build-merged-p4/`):
+- `TidyOSPro-merged.ino.bin` — 2,520,400 bytes, md5
+  `f699a5b7add3bc3bb7d5f1617b03ec51` (pre-merge was 2,520,176 bytes, md5
+  `a40ef47aedf100fd750714c2ecb20045` — do not confuse them)
+- `TidyOSPro-merged.ino.merged.bin` — 32 MB full image, md5
+  `032d26cf9196745bb29bed73724dcdb3`
+- Plus `.elf`, `.bootloader.bin`, `.partitions.bin`, `boot_app0.bin` (same
+  `-merged` naming).
+
+**Hardware boot (the real Phase 1 test) is still outstanding:** Wayne to
+flash `TidyOSPro-merged.ino.bin` (or the merged image) to the 7B and report:
+serial output at 115200, hotspot up, desktop page at 192.168.4.1.
+
+## Boot loop on the 7B — partition overflow (found 2026-12-08, fixed as v2)
+
+Wayne flashed the merged v1 firmware and the board reset every ~3 s with no
+Wi-Fi and no app output. Serial log (115200) repeated:
+`ESP-ROM:esp32p4-eco7-20260109`, `rst:0x10 (CHIP_LP_WDT_RESET)`,
+`boot:0xf (SPI_FAST_FLASH_BOOT)`, the ROM loads the second-stage bootloader
+and jumps to `entry 0x4ff28ed0` — then silence, then the same cycle. The
+second-stage bootloader log level is ERROR (`CONFIG_BOOTLOADER_LOG_LEVEL_ERROR`,
+`CORE_DEBUG_LEVEL=0`), so a failed boot prints nothing and the LP watchdog
+resets the chip.
+
+Root cause: the flashed partition table is the sketch-local S3 dual-boot
+`partitions.csv`, whose factory slot (`menu`, 0x10000, 0x70000 = 448 KB) is
+far too small for the 2,520,400-byte TidyOS Pro app. The web flasher (and the
+Arduino build's own `flash_args`) put the app at 0x10000, so it overflowed
+the factory slot by ~2 MB and spilled across the `tidyos` (ota_0) region —
+neither slot held a valid app image, so the bootloader could boot nothing.
+Arduino did not catch it: its "Maximum is 4718592 bytes" size check uses the
+FQBN's `app5M_fat24M_32MB` scheme, not the sketch-local partition table, so
+the 2.5 MB app looked fine against a 4.7 MB limit that does not apply.
+
+Fix (v2): a P4-only partition table, `source/TidyOSPro/partitions-p4.csv`
+(copied to `partitions.csv` for the P4 build, then restored — the S3 builds
+are unaffected). The factory slot IS TidyOS Pro, so the board boots straight
+into it; no TidyBoot menu on P4 (Phase 1 — TidyBoot needs an SSD1306 OLED and
+Heltec GPIO pins that the 7B does not have, and the menu would be invisible
+with the LCD dark). Layout (32 MB flash):
+`nvs` 0x9000/0x5000, `otadata` 0xe000/0x2000, `tidyos` (factory) 0x10000/
+0x400000 (4 MB — the app fits with 1,673,904 bytes to spare), `tidyos_ota`
+(ota_0) 0x410000/0x400000, `www` 0x810000/0x200000, `tidyfs` 0xA10000/
+0x100000, `ffat` 0xB10000/0x1400000 (20 MB), `coredump` 0x1F10000/0x10000.
+Data partition names match the S3 tables, so TidyOS Pro's runtime lookups
+(`ffat`, `tidyfs`, `www`) work unchanged. `boot_app0.bin` (flashed at 0xe000)
+selects the factory app on first boot; a future OTA update would write to
+`tidyos_ota` and set otadata to boot it. The in-app updater (which stages
+`update.bin` for TidyBoot to install) cannot auto-install on P4 — updates
+come via the web flasher for now.
+
+Rebuild (core 4.0.0, same command as the merged build, build path
+`build-merged-p4-v2`, log `build-merged-p4-v2.log`): PASS, 0 errors,
+0 warnings. Program 2,518,786 bytes (53%), globals 69,136 bytes (21%) —
+identical to v1 (the app code is unchanged; the app binary differs only by
+the embedded partition-table hash). Flash offsets are unchanged
+(bootloader 0x2000, partitions 0x8000, boot_app0 0xe000, app 0x10000), so
+`manifest-pro-p4.json` needs no change — the fix is the partition table
+and the rebuilt app binary. Verified by parsing the new `partitions.bin`
+and the 32 MB merged image: factory `tidyos` 0x10000/0x400000, app magic
+0xE9 at 0x10000, app region byte-identical to the app binary, ota_0 empty
+(0xFF), no overlaps, flash top 0x1F20000 within 32 MB.
+
+### Firmware v2 (use this, not v1)
+
+`TidyOSPro/firmware-merged-v2/`:
+- `TidyOSPro-merged.ino.bin` — 2,520,400 bytes, md5
+  `fc58971f8317f50d8719e6963be142da` (v1 was `f699a5b7add3bc3bb7d5f1617b03ec51`)
+- `TidyOSPro-merged.ino.merged.bin` — 32 MB full image, md5
+  `5a6c7408606bba6f1cdc850e60b62b9b`
+- `TidyOSPro-merged.ino.partitions.bin` — md5
+  `a7ec989919774a81702998cb504806b9` (v1 was `170aaf0f14a9bef05d53f9ad1d58fbab`)
+- `TidyOSPro-merged.ino.bootloader.bin` — md5
+  `4167e25ef974c76aec3dcc7cab7853b4` (unchanged from v1)
+- `boot_app0.bin` — md5 `e6327541e2dc394ca2c3b3280ac0f39f` (unchanged from v1)
+- Plus `.elf` (md5 `a1c9aba598b5c662c80f97da6870a019`).
+
+Wayne must replace the 4 firmware files in the repo's `firmware/` folder with
+the v2 set (same filenames, same flasher manifest) — the GitHub connector
+cannot push binaries. Then hard-refresh the flasher page and Install on a P4
+again. Expected serial output: the second-stage bootloader log, then
+`[TidyOS] setup hotspot "TidyOS-XXXXXX" (password tidyos123) - open
+http://10.1.1.250`. Hotspot SSID is `TidyOS-` plus the board ID, password
+`tidyos123`, desktop at http://10.1.1.250. Hardware boot / Wi-Fi / desktop
+still to be confirmed on the board.
+
+Noted for Phase 2 (not built here): a boot splash screen like RigDeck's
+("TidyOS-Pro by AC9HP"). It needs the LCD, which is dark in Phase 1 — nothing
+can show until the firmware boots and the LCD is brought up.
