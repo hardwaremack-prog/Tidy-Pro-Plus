@@ -175,9 +175,11 @@ details.classic{margin-top:14px}details.classic summary{cursor:pointer;color:var
       <div class="card" style="margin-top:12px">
         <label class="row p4r"><input type="radio" name="p4what" value="dual" checked><span class="nm">Dual boot: TidyOS Pro + The Shelf<small>The boot menu comes up on the 7&Prime; screen: <b>tap one</b> (or wait 5 s for the last one used). 14.7 MB to send. 17.9 MB left for files, plus the microSD slot.</small></span></label>
         <label class="row p4r"><input type="radio" name="p4what" value="tidy"><span class="nm">TidyOS Pro only<small>Every app on. 4.3 MB to send.</small></span></label>
-        <label class="row p4s"><span class="nm">Serial link speed<small>Auto connects fast and steps down if the board, its USB chip or the cable can't keep up.</small></span>
+        <label class="row p4s"><span class="nm">Serial link speed<small>How fast the install is copied over USB. Auto starts at 921,600 and steps down if the cable or USB chip can't keep up.</small></span>
           <select id="p4Baud" style="font:inherit;padding:8px 10px;border-radius:10px;background:var(--surface);color:inherit;border:1px solid var(--divider)">
             <option value="auto" selected>Auto (fastest that works)</option>
+            <option value="2000000">2,000,000 (fastest, needs a good cable)</option>
+            <option value="1500000">1,500,000</option>
             <option value="921600">921,600 (fast)</option>
             <option value="460800">460,800</option>
             <option value="230400">230,400</option>
@@ -1359,8 +1361,8 @@ function confirmRestore(name, n) {
 </script>
 <script type="module">
 // ---- ESP32-P4 7" board installer: esptool-js 0.7.1 (it asks the chip for its ID, so P4 revision 3 chips connect),
-// with a serial link speed choice. "Auto" connects at 921,600 baud first and steps down to 460,800, 230,400 and
-// 115,200 if the board doesn't answer or the copy fails.
+// with a serial link speed choice. "Auto" copies at 921,600 baud first and steps down to 460,800, 230,400 and
+// 115,200 if the link at that speed doesn't hold up.
 import { ESPLoader, Transport } from 'https://unpkg.com/esptool-js@0.7.1/bundle.js';
 const $p = id => document.getElementById(id);
 const P4_SPEEDS = [921600, 460800, 230400, 115200];
@@ -1378,12 +1380,16 @@ async function getBin(path) {
 
 async function flashAt(port, baud, files, erase) {
   const transport = new Transport(port, false);
-  // the whole serial link runs at this speed, from the first hello (the chip's ROM matches the speed it's sent at)
-  const loader = new ESPLoader({ transport, baudrate: baud, romBaudrate: baud, terminal: term });
+  // the first hello is at 115,200 (the chip's ROM answers that every time); once the flasher stub is running, the
+  // serial link switches to the chosen speed for the copy itself (that's where the time goes)
+  const loader = new ESPLoader({ transport, baudrate: baud, romBaudrate: 115200, terminal: term });
   let stage = 'connect';
   try {
-    p4Say(`Connecting at ${baud.toLocaleString()} baud&hellip;`, 0);
+    p4Say(`Connecting&hellip;`, 0);
     await loader.main();
+    // esptool-js quietly drops back to 115,200 if the faster speed doesn't hold: then try the next speed down instead
+    if (loader.baudrate !== baud) { stage = 'speed'; throw new Error(`the board couldn't keep up at ${baud.toLocaleString()} baud`); }
+    p4Log(`Serial link now at ${baud} baud`);
     const name = loader.chip.CHIP_NAME;
     if (!name.startsWith('ESP32-P4')) throw new P4Fatal(`That board is an ${name}, not an ESP32-P4. Pick its own board in the list above.`);
     const rev = await loader.chip.getChipRevision(loader);
@@ -1448,7 +1454,7 @@ $p('p4Go').onclick = async () => {
     }
     const hint = last instanceof P4Fatal ? '' : last && last.p4stage === 'connect'
       ? ' It never answered: hold <b>BOOT</b>, tap <b>RST</b>, let go of BOOT, then click Install again. Check it\'s the USB-C port marked <b>UART</b>, and try another USB cable (some only charge).'
-      : ' It connected but the copy kept failing: try another USB cable or port, or pick <b>115,200</b> under Speed.';
+      : ' It connected but the copy kept failing: try another USB cable or port, or pick <b>115,200</b> under Serial link speed.';
     p4Say(`<b>Install didn't finish.</b> ${last ? (last.message || last) : ''}${hint} <span class="muted">(The log below says what happened.)</span>`);
   } catch (e) {
     p4Say(`<b>Install didn't start.</b> ${e.message || e}`);
