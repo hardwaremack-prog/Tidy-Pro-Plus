@@ -19,7 +19,9 @@
 #include <SD.h>
 #include <SD_MMC.h>
 #include "driver/gpio.h"
+#if !defined(TIDYOS_P4)
 #include "esp_bt.h"
+#endif
 #include "esp_freertos_hooks.h"
 #include "core.h"
 #include "stream.h"
@@ -29,6 +31,9 @@
 #include "spell.h"
 #include "shelfmsg.h"
 #include "fileserver.h"
+#ifdef TIDYOS_P4
+#include "p4_board.h"
+#endif
 
 using namespace fabgl;
 
@@ -622,6 +627,14 @@ static const char * const ART_MUSIC[16] = {
   "......#.....#...", "......#.....#...", "....###...###...", "...####..####...", "...####..####...", "....##....##....",
   "................", "................", "................", "................" };
 
+#ifdef TIDYOS_P4
+static const char * const ART_SPEAKER[16] = {
+  "................", "......#.........", ".....##...a.....", "....#w#....a....", "####ww#..a..a...", "#ggwww#...a.a...",
+  "#ggwww#...a..a..", "#ggwww#...a..a..", "#ggwww#...a.a...", "####ww#..a..a...", "....#w#....a....", ".....##...a.....",
+  "......#.........", "................", "................", "................" };
+void openSpeaker();     // apps.cpp: the ESP32-P4 board's speaker and its built-in songs
+#endif
+
 static const char * const ART_SHOT[16] = {
   "................",
   "................",
@@ -786,7 +799,7 @@ static int appNeedKB(const char * label)
 {
   static const struct { const char * n; int kb; } T_[] = {
     { "Task Manager", 18 }, { "Files", 14 }, { "Neat", 22 }, { "Tidy", 20 }, { "Doodle", 18 }, { "Browser", 30 },
-    { "Rugged", 18 }, { "Pictures", 24 }, { "Music", 14 }, { "Nic Sweep", 12 }, { "Screenshot", 6 }, { "Clock", 10 }, { "Latch", 24 }, { "HTML Games", 8 }, { "HTML Programs", 8 }, { "Git-Store", 12 }, { "Settings", 16 }, { "Messages", 16 }, { "Ping", 14 }, { "Games", 6 }, { "Steady", 14 }, { "RF Sweep", 16 }, { "Meter Traffic", 14 }, { "Site Survey", 16 }, { "RF Exposure", 10 }, { "Band Watch", 22 }, { "Test Signal", 8 }, { "GPS", 10 }, { "Clone", 10 }, { "Wi-Fi Scan", 10 }, { "The Shelf", 1 },
+    { "Rugged", 18 }, { "Pictures", 24 }, { "Music", 14 }, { "Nic Sweep", 12 }, { "Screenshot", 6 }, { "Clock", 10 }, { "Latch", 24 }, { "HTML Games", 8 }, { "HTML Programs", 8 }, { "Git-Store", 12 }, { "Settings", 16 }, { "Messages", 16 }, { "Ping", 14 }, { "Games", 6 }, { "Steady", 14 }, { "RF Sweep", 16 }, { "Meter Traffic", 14 }, { "Site Survey", 16 }, { "RF Exposure", 10 }, { "Band Watch", 22 }, { "Test Signal", 8 }, { "GPS", 10 }, { "Clone", 10 }, { "Wi-Fi Scan", 10 }, { "The Shelf", 1 }, { "Speaker", 6 },
   };
   for (auto & e : T_) if (!strcmp(e.n, label)) return e.kb;
   return 10;
@@ -806,6 +819,7 @@ static bool appIsOpen(const char * label)
 #define TIDY_ALL_APPS 0
 #endif
 static const DeskIcon ALL_ICONS[] = {
+#ifndef TIDYOS_NO_RADIO          // (the ESP32-P4 board has no 900 MHz radio or GPS header)
   { "RF Sweep",   ART_RFSWEEP, nullptr, openRfSweep, 0 },
   { "Meter Traffic", ART_AMI,  nullptr, openMeterTraffic, 1 },
   { "Site Survey", ART_SURVEY, nullptr, openSiteSurvey, 2 },
@@ -813,6 +827,10 @@ static const DeskIcon ALL_ICONS[] = {
   { "Band Watch", ART_BAND,  nullptr, openBandWatch, 32 },
   { "Test Signal", ART_TSIG, nullptr, openTestSignal, 33 },
   { "GPS",        ART_GPS,   nullptr, openGps, 4 },
+#endif
+#ifdef TIDYOS_P4
+  { "Speaker",    ART_SPEAKER, nullptr, openSpeaker, 34 },
+#endif
   { "Clone",      ART_CLONE, nullptr, openClone, 5 },
   { "Wi-Fi Scan", nullptr,   "WiFi",  openWifiScan, 6 },
   { "Nic Sweep",  ART_NIC,   nullptr, openScan, 7 },
@@ -1050,7 +1068,12 @@ public:
           rf::powerDown();                          // radio, its amplifier, GPS and the OLED's power off too
           rtc_gpio_pullup_en(GPIO_NUM_0);           // PRG reads high until pressed
 #endif
+#ifdef TIDYOS_P4
+          vgaS3SetOn(false);                        // screen and backlight off; the P4's BOOT button (GPIO 35) can't
+          Serial.println("[TidyOS] (ESP32-P4: press RST to wake)");   // wake it, so the RST button does
+#else
           esp_sleep_enable_ext0_wakeup(GPIO_NUM_0, 0);   // the BOOT (PRG) button wakes it
+#endif
           esp_deep_sleep_start();
         }
 #endif
@@ -1528,7 +1551,9 @@ static float s_battV = -1;
 int batteryPct() { return s_batPct; }
 void batteryRead()                           // every ~10 s (the OLED task)
 {
-#if defined(TIDYOS_XIAO)
+#if defined(TIDYOS_P4)
+  s_batPct = -1;                             // the ESP32-P4 board runs from USB-C: no battery reading
+#elif defined(TIDYOS_XIAO)
   s_batPct = -1;                             // the XIAO has no battery divider on a pin
 #elif defined(TIDYOS_V4)
   uint32_t mv = 0;
@@ -1605,7 +1630,24 @@ bool gnssAlreadyFound();   // rf_engine.cpp: a GPS is already running on 39-42
 static bool s_sdMmc = false;
 static bool mountMMC()
 {
-#if defined(TIDYOS_V4) && !defined(TIDYOS_V3) && !defined(TIDYOS_XIAO) && !CONFIG_SPIRAM_MODE_OCT
+#if defined(TIDYOS_P4)
+  // ESP32-P4-WIFI6-Touch-LCD-7B: the board's own microSD slot, 4-bit SD/MMC on the P4's fixed pins
+  // (the core switches the card's power on through GPIO 45 / the P4's LDO channel 4 by itself)
+  SD_MMC.setPins(SDMMC_CLK, SDMMC_CMD, SDMMC_D0, SDMMC_D1, SDMMC_D2, SDMMC_D3);
+  struct { bool oneBit; int khz; const char * what; } tries[] = {
+    { false, SDMMC_FREQ_HIGHSPEED, "the board's microSD slot (4-bit SD/MMC, 40 MHz)" },
+    { false, SDMMC_FREQ_DEFAULT,   "the board's microSD slot (4-bit SD/MMC, 20 MHz)" },
+    { true,  SDMMC_FREQ_DEFAULT,   "the board's microSD slot (1-bit SD/MMC)" } };
+  for (auto & t : tries) {
+    if (SD_MMC.begin(SD_MOUNT, t.oneBit, false, t.khz, 2) && SD_MMC.cardType() != CARD_NONE) {
+      gSDWiring = t.what; s_sdMmc = true;
+      Serial.printf("[TidyOS] SD card found in %s (%llu MB)\n", t.what, SD_MMC.cardSize() >> 20);
+      return true;
+    }
+    SD_MMC.end();
+  }
+  Serial.println("[TidyOS] no card in the microSD slot");
+#elif defined(TIDYOS_V4) && !defined(TIDYOS_V3) && !defined(TIDYOS_XIAO) && !CONFIG_SPIRAM_MODE_OCT
   static const int pins[] = { 40, 41, 42, 4, 38, 39 };
   SD_MMC.setPins(40, 41, 42, 4, 38, 39);
   struct { bool oneBit; int khz; const char * what; } tries[] = {
@@ -1629,7 +1671,9 @@ static bool mountMMC()
 
 static bool mountAnySD()
 {
-#if defined(TIDYOS_XIAO)
+#if defined(TIDYOS_P4)
+  return mountMMC();
+#elif defined(TIDYOS_XIAO)
   pinMode(LORA_NSS, OUTPUT); digitalWrite(LORA_NSS, HIGH);    // the radio keeps off the shared bus while the card is looked for
   return mountSD(SD_MISO, SD_MOSI, SD_CLK, SD_CS, "XIAO (CS D7, shares D8 / D9 / D10 with the radio)");
 #elif defined(TIDYOS_V3)
@@ -2306,12 +2350,17 @@ SET_LOOP_TASK_STACK_SIZE(16 * 1024);   // the desktop and every app run in the l
 void setup()
 {
 #if defined(TIDYOS_HTML5) && !defined(TIDYOS_XIAO)
+#ifndef TIDYOS_P4
   esp_bt_controller_mem_release(ESP_BT_MODE_BTDM);   // no Bluetooth in this edition: give its RAM to apps
+#endif
 #endif                                               // (XIAO: Bluetooth keyboard + mouse for its VGA monitor)
   Serial.setRxBufferSize(6144);   // room for a whole line from the flasher's "Copy files over USB" (256 drops bytes)
   Serial.begin(115200);
   delay(200);
   crashBegin();     // did the last run crash? (Task Manager shows it)
+#ifdef TIDYOS_P4
+  p4BoardBegin();   // ESP32-P4 board: touch, USB keyboard + mouse, the speaker (its screen starts with the desktop)
+#endif
   {                 // why it really started: on a dual-boot V4 the boot menu always starts TidyOS with a restart,
     gResetReason = (int)esp_reset_reason();        // so the menu notes the chip's own reason for us
     Preferences p;

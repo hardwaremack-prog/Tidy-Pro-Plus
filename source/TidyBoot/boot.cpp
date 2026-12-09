@@ -16,7 +16,9 @@
 // this menu. Waking from deep sleep skips the countdown and goes straight back to the last one.
 #include <Arduino.h>
 #include <Wire.h>
+#if !CONFIG_IDF_TARGET_ESP32P4
 #include <U8g2lib.h>
+#endif
 #include <SPI.h>
 #include <SD.h>
 #include <SD_MMC.h>
@@ -26,9 +28,20 @@
 #include <esp_partition.h>
 #include <esp_sleep.h>
 #include "mbedtls/sha256.h"
+#include "esp_idf_version.h"
+#if ESP_IDF_VERSION_MAJOR >= 5            // mbedTLS 3 (core 3.x, the ESP32-P4): the "_ret" names are gone
+  #define mbedtls_sha256_starts_ret mbedtls_sha256_starts
+  #define mbedtls_sha256_update_ret mbedtls_sha256_update
+  #define mbedtls_sha256_finish_ret mbedtls_sha256_finish
+#endif
 #include <string>
 
-#if defined(TIDYOS_XIAO)       // Seeed XIAO ESP32S3 + Wio-SX1262 (build.sh passes -DTIDYOS_XIAO)
+#if CONFIG_IDF_TARGET_ESP32P4 // Waveshare ESP32-P4-WIFI6-Touch-LCD-7B: no OLED; its BOOT button is GPIO 35. With no Shelf
+  #define TIDYOS_P4 1           // on this board the menu never shows: it installs a waiting update and starts TidyOS Pro
+  #define PIN_PRG  35
+  #define PIN_LED  -1
+  #define PIN_VEXT -1
+#elif defined(TIDYOS_XIAO)       // Seeed XIAO ESP32S3 + Wio-SX1262 (build.sh passes -DTIDYOS_XIAO)
   #define OLED_SDA 5            // a plug-in OLED on D4 / D5, if there is one
   #define OLED_SCL 6
   #define OLED_RST U8X8_PIN_NONE
@@ -42,7 +55,7 @@
 #define PIN_PRG  0
 #define PIN_LED  35
 #endif
-#if defined(TIDYOS_XIAO)
+#if defined(TIDYOS_XIAO) || defined(TIDYOS_P4)
 #elif CONFIG_SPIRAM_MODE_OCT
   #define PIN_VEXT 40         // V4-R8
 #else
@@ -50,8 +63,21 @@
 #endif
 #define COUNTDOWN_S 5
 
+#ifdef TIDYOS_P4
+struct NoOled {                          // (no little screen: what it would say goes to the serial port)
+  void begin() {} void setContrast(int) {} void clearBuffer() {} void sendBuffer() {} void setFont(const void *) {}
+  void drawStr(int, int, const char * t) { if (t && *t) Serial.printf("[TidyBoot] %s\n", t); }
+  void drawBox(int, int, int, int) {} void drawFrame(int, int, int, int) {} void setDrawColor(int) {}
+};
+static NoOled oled;
+#define u8g2_font_6x12_tr nullptr
+#define u8g2_font_7x14B_tr nullptr
+#define u8g2_font_5x8_tr nullptr
+static SPIClass sdSpi;
+#else
 static U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(U8G2_R0, OLED_RST, OLED_SCL, OLED_SDA);
 static SPIClass sdSpi(FSPI);
+#endif
 static bool s_card = false, s_ffat = false;
 static fs::FS * s_cardFs = &SD;          // the card: SPI (SD), or the V4 MMC's 4-bit reader (SD_MMC)
 static const esp_partition_t * s_tidy = nullptr, * s_shelf = nullptr;
@@ -98,7 +124,13 @@ static bool mountCard(int cs, int miso, int clk, int mosi)
 // Heltec V4 MMC: a 4-bit SD/MMC reader on CLK 40, CMD 41, D0 42, D1 4, D2 38, D3 39 (The Shelf's -DSHELF_MMC wiring)
 static bool mountMMC()
 {
-#if !defined(TIDYOS_XIAO) && !defined(TIDYOS_V3) && !CONFIG_SPIRAM_MODE_OCT
+#if defined(TIDYOS_P4)                   // the board's own microSD slot (4-bit SD/MMC on the P4's fixed pins)
+  SD_MMC.setPins(43, 44, 39, 40, 41, 42);
+  if (SD_MMC.begin("/sd", false, false, SDMMC_FREQ_DEFAULT, 2) && SD_MMC.cardType() != CARD_NONE) return true;
+  SD_MMC.end();
+  if (SD_MMC.begin("/sd", true, false, SDMMC_FREQ_DEFAULT, 2) && SD_MMC.cardType() != CARD_NONE) return true;
+  SD_MMC.end();
+#elif !defined(TIDYOS_XIAO) && !defined(TIDYOS_V3) && !CONFIG_SPIRAM_MODE_OCT
   SD_MMC.setPins(40, 41, 42, 4, 38, 39);
   for (int pin : { 40, 41, 42, 4, 38, 39 }) gpio_pullup_en((gpio_num_t)pin);
   if (SD_MMC.begin("/sd", false, false, SDMMC_FREQ_DEFAULT, 2) && SD_MMC.cardType() != CARD_NONE) return true;
@@ -233,7 +265,9 @@ void setup()
   s_shelf = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY, "shelf");
 
   // updates first (the card in either wiring; The Shelf may keep its update in internal storage)
-#if defined(TIDYOS_XIAO)
+#if defined(TIDYOS_P4)
+  if (mountMMC()) { s_card = true; s_cardFs = &SD_MMC; }
+#elif defined(TIDYOS_XIAO)
   pinMode(41, OUTPUT); digitalWrite(41, HIGH);                       // the LoRa radio's chip select: off the shared bus
   s_card = mountCard(44, 8, 7, 9);                                    // CS D7, MISO D9, CLK D8, MOSI D10
 #else

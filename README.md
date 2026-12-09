@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/logo.svg" width="140" alt="TidyOS Pro logo"></p>
 
-# Tidy Pro Plus for the Heltec V3, V4 and Seeed XIAO ESP32S3
+# Tidy Pro Plus for the Heltec V3, V4, Seeed XIAO ESP32S3 and ESP32-P4 7" touch board
 
 **Install: https://hardwaremack-prog.github.io/Tidy-Pro-Plus/** (Chrome or Edge, USB data cable)
 
@@ -13,6 +13,27 @@ next to the V4 and V4-R8. Pick the board at the top of the flasher.
 | Heltec V4 | 16 MB / 2 MB | TidyOS Pro + The Shelf (dual boot), or either one | 7.4 MB (12.4 MB TidyOS Pro only) |
 | Heltec V4-R8 | 16 MB / 8 MB | the same as the V4 | the same |
 | **Seeed XIAO ESP32S3** + Wio-SX1262 | 8 MB / 8 MB | TidyOS Pro only, **plus a VGA monitor and Bluetooth keyboard + mouse** | about **3.9 MB** |
+| **Waveshare ESP32-P4-WIFI6-Touch-LCD-7B** | 32 MB / 32 MB | TidyOS Pro only, **on its own 7" touch screen, with USB keyboard + mouse and the speaker** | about **23 MB** |
+
+### New board: Waveshare ESP32-P4-WIFI6-Touch-LCD-7B (7" touch screen, ESP32-P4)
+
+Install it from the **ESP32-P4 7" touch** card on the flasher page (plug into the USB-C port marked UART). It's a much
+bigger chip than the S3 (RISC-V, 360 MHz, 32 MB of PSRAM), and the build uses what the board has:
+
+* **Its 7" 1024&times;600 IPS screen** (EK79007, MIPI-DSI). The 640&times;480 desktop is scaled to 800&times;600 in the middle,
+  the same picture the browser gets (both work at once). Only changed rows are copied, about 30 times a second.
+* **Touch** (GT911, 5 points): tap = click, drag = drag, **two fingers = right click**.
+* **USB keyboards and mice** in the two USB-A ports (the P4's USB 2.0 host, through the board's hub). Any keyboard or
+  mouse works: they all speak the "boot" protocol it uses.
+* **The speaker** (ES8311 codec + amplifier): a new **Speaker** app plays MIDI songs through a small synthesiser in the
+  firmware. **20 songs are built in to test it** (from Sammy the Snake 3D: Ode to Joy, F&uuml;r Elise, Greensleeves,
+  Jingle Bells&hellip;), plus any `.mid` files in the Music or MIDI folders. *Test chime*, *Play all*, volume.
+* **The microSD slot** (4-bit SD/MMC) and **Wi-Fi 6** (through the board's ESP32-C6, which the firmware talks to over SDIO).
+* Left out: the 900 MHz field tools and GPS (no radio on this board), Bluetooth, the Shelf's ESP-NOW messages (Shelf
+  messages still go over Wi-Fi). Deep Sleep turns the screen off and wakes with the **RST** button.
+
+To add a 900 MHz radio later, an SPI **SX1262** module (Ebyte **E22-900M22S**, or Waveshare **Core1262-HF**) on the
+2&times;12 header would do. The songs live in `docs/p4-songs/`; `tools/midi2h.py` turns them into `midi_songs.h`.
 
 ### New board: Seeed XIAO ESP32S3 + Wio-SX1262 kit (with VGA)
 
@@ -788,6 +809,17 @@ Heltec V3, 8 MB (partitions-v3.csv)
 0x380000  ffat    4.4 MB  the board's file storage
 ```
 
+**Waveshare ESP32-P4-WIFI6-Touch-LCD-7B** (`p4_board.cpp`): screen EK79007 over 2-lane MIPI-DSI (reset 33, backlight 32,
+active low), touch GT911 and the ES8311 codec on I2C (SDA 7, SCL 8), I2S MCLK 13 / BCLK 12 / LRCK 10 / DOUT 9, amplifier
+enable 53, microSD CLK 43 / CMD 44 / D0&ndash;D3 39&ndash;42, BOOT button 35, the ESP32-C6 on SDIO (18, 19, 14&ndash;17, reset 54).
+
+```
+ESP32-P4 7" board, 32 MB (partitions-p4.csv; the P4's bootloader is at 0x2000)
+0x010000  menu      1 MB  TidyBoot: installs updates, starts TidyOS Pro
+0x110000  tidyos    7 MB  TidyOS Pro
+0x810000  ffat   23.9 MB  the board's file storage
+```
+
 ## Dual boot
 
 The flash is split so both systems fit (16 MB):
@@ -847,6 +879,10 @@ If downloads.arduino.cc can't be reached, the esp32 core can be cloned by hand i
 image from The Shelf's installer site, and `tools/package.py` writes `firmware/`, the install manifests, the updater manifests
 (`manifest-pro*.json`) and `shelf/ota/` (what a dual-boot Shelf updates from).
 
+**ESP32-P4** (`ONLY=p4 ./build.sh`): the P4 is only in **arduino-esp32 core 3.x** (3.3.13 here), so it builds from a
+second sketchbook, `P4_USER_DIR` (default `~/Arduino-p4`, with the core in `hardware/espressif/esp32`). It needs no extra
+libraries. The shared code builds on both cores (`idf5compat.h` and a few `ESP_IDF_VERSION_MAJOR` checks, also in FabGL).
+
 Source map (in `source/TidyOSPro`):
 
 | File | What's in it |
@@ -858,6 +894,8 @@ Source map (in `source/TidyOSPro`):
 | `desk_panel.h` | The desktop's right-hand panel, including the field conditions |
 | `screen.cpp` | The browser page (and the JavaScript that fetches the weather, space weather and alerts) |
 | `../TidyBoot/boot.cpp` | The boot menu and update installer |
+| `p4_board.cpp` | ESP32-P4 board: 7" screen, touch, USB keyboard + mouse, speaker + MIDI synth |
+| `tjpgd_p4.h` | JPEG for Pictures on the P4 (its ROM has no decoder): Espressif's esp_new_jpeg behind the same calls |
 
 Everything else is TidyOS 2.6.8. The rest of its notes (apps, printing, Git-Store and so on) are in the
 [TidyOS README](https://github.com/hardwaremack-prog/TidyOS-ESP32#readme).
@@ -866,4 +904,5 @@ Everything else is TidyOS 2.6.8. The rest of its notes (apps, printing, Git-Stor
 
 Based on TidyOS and The Shelf for Heltec. Uses [FabGL](https://github.com/fdivitto/FabGL) (GPL v3),
 [RadioLib](https://github.com/jgromes/RadioLib) (MIT), [U8g2](https://github.com/olikraus/u8g2) (BSD-2),
-ESPAsyncWebServer (LGPL-3) and ArduinoJson (MIT). The browser page uses data from Open-Meteo, NOAA SWPC and the US National Weather Service.
+ESPAsyncWebServer (LGPL-3) and ArduinoJson (MIT). The ESP32-P4 build uses Espressif's ES8311 driver (Apache-2.0,
+`p4_es8311.*`) and the EK79007 panel settings from Waveshare's examples for the board. The browser page uses data from Open-Meteo, NOAA SWPC and the US National Weather Service.

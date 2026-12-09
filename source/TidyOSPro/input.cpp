@@ -4,7 +4,18 @@
 //  - software key repeat (BLE keyboards don't repeat on their own)
 //  - USB serial keyboard for testing (type in the Serial Monitor at 115200)
 
+#include "config.h"
+#ifndef TIDY_BLE
+  #ifdef TIDYOS_P4
+    #define TIDY_BLE 0        // ESP32-P4: no Bluetooth here; USB keyboard + mouse and the touch screen instead (usb_p4.cpp)
+  #else
+    #define TIDY_BLE 1
+  #endif
+#endif
+#if TIDY_BLE
 #include <NimBLEDevice.h>
+#endif
+#include <vector>
 #include <mutex>
 #include "input.h"
 #include "core.h"
@@ -343,6 +354,7 @@ static void postMouse(int dx, int dy, int wheel, uint8_t buttons)
   if (cur.buttons.right  != prev.buttons.right)  send(cur.buttons.right  ? UIEVT_MOUSEBUTTONDOWN : UIEVT_MOUSEBUTTONUP, 3);
 }
 
+#if TIDY_BLE
 // ============================================================ connections
 
 struct Conn {
@@ -726,6 +738,11 @@ static void bleTask(void *)
   }
 }
 
+#else   // no Bluetooth (ESP32-P4)
+static std::string s_status = "No keyboard or mouse yet";
+static volatile bool s_scanning = false;
+#endif  // TIDY_BLE
+
 // key repeat task
 static void serialStep();
 
@@ -887,6 +904,18 @@ void inputWebMouse(int x, int y, int wheel, uint8_t buttons)
   postMouse(x - s_mouse.X, y - s_mouse.Y, wheel, buttons);
 }
 
+void inputRelMouse(int dx, int dy, int wheel, uint8_t buttons)   // USB mice (ESP32-P4)
+{
+  if (s_bootGrab) {
+    int x = s_mouse.X + dx, y = s_mouse.Y + dy;
+    x = x < 0 ? 0 : x >= SCREEN_W ? SCREEN_W - 1 : x;
+    y = y < 0 ? 0 : y >= SCREEN_H ? SCREEN_H - 1 : y;
+    inputWebMouse(x, y, wheel, buttons);
+    return;
+  }
+  postMouse(dx, dy, wheel, buttons);
+}
+
 void inputWebReleaseAll()
 {
   inputWebKey(0, 0, false);
@@ -905,6 +934,7 @@ void inputBegin()
   s_mouse.X = SCREEN_W / 2;
   s_mouse.Y = SCREEN_H / 2;
   if (!s_bleOn) { s_status = "Keyboard and mouse: your web browser"; return; }
+#if TIDY_BLE
   NimBLEDevice::init("TidyOS");
   NimBLEDevice::setSecurityAuth(true, false, true);              // bond, no MITM, secure connections
   NimBLEDevice::setSecurityIOCap(BLE_HS_IO_NO_INPUT_OUTPUT);       // "Just Works" pairing
@@ -913,6 +943,7 @@ void inputBegin()
   sc->setActiveScan(true);
   sc->setInterval(100);
   sc->setWindow(60);
+#endif
   s_mouse.X = SCREEN_W / 2;
   s_mouse.Y = SCREEN_H / 2;
 }
@@ -925,7 +956,9 @@ void inputAttach(uiApp * app, Keyboard * kbd, BitmappedDisplayController * dc)
   static bool started = false;
   if (!started) {
     started = true;
+#if TIDY_BLE
     if (s_bleOn) xTaskCreatePinnedToCore(bleTask, "ble", 8192, nullptr, 3, nullptr, 0);
+#endif
     xTaskCreatePinnedToCore(repeatTask, "keyrep", 4096, nullptr, 4, nullptr, 0);
   }
 #ifdef TIDYOS_HTML5
@@ -935,6 +968,7 @@ void inputAttach(uiApp * app, Keyboard * kbd, BitmappedDisplayController * dc)
 #endif
 }
 
+#if TIDY_BLE
 void inputStartPairScan(int seconds)
 {
   if (!s_bleOn) { s_status = "Bluetooth is off in the HTML5 edition - your browser is the keyboard and mouse"; return; }
@@ -982,12 +1016,38 @@ void inputForgetAll()
   s_status = "Forgot all Bluetooth devices";
 }
 
+#else
+void inputStartPairScan(int) { s_status = "This board has no Bluetooth: plug a USB keyboard and mouse into its USB-A ports, or use the touch screen"; }
+bool inputScanning() { return false; }
+int inputFoundCount() { return 0; }
+bool inputGetFound(int, FoundDev &) { return false; }
+void inputPair(int) {}
+void inputForgetAll() { s_status = "This board has no Bluetooth"; }
+#endif
+
 #include "screen.h"
+#ifdef TIDYOS_P4
+#include "p4_board.h"
+int inputKeyboards() { return p4UsbKeyboards() + (screenViewer() ? 1 : 0); }
+int inputMice()      { return p4UsbMice() + (p4TouchOk() ? 1 : 0) + (screenViewer() ? 1 : 0); }
+#else
 int inputKeyboards() { return s_bleOn ? countKind(true) : (screenViewer() ? 1 : 0); }
 int inputMice()      { return s_bleOn ? countKind(false) : (screenViewer() ? 1 : 0); }
+#endif
 
 std::string inputStatus()
 {
+#ifdef TIDYOS_P4
+  {
+    std::string t;
+    int k = p4UsbKeyboards(), m = p4UsbMice();
+    if (k || m) t = "USB: " + std::to_string(k) + " keyboard" + (k == 1 ? "" : "s") + ", " + std::to_string(m) + (m == 1 ? " mouse" : " mice");
+    else t = "Plug a USB keyboard and mouse into the USB-A ports";
+    if (p4TouchOk()) t += " - touch screen on";
+    if (screenViewer()) t += " - browser connected";
+    return t;
+  }
+#endif
   if (!s_bleOn) {
     if (screenViewer()) return "Browser connected";
     std::string u = screenUrl();

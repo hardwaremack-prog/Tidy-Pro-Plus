@@ -12,7 +12,11 @@
 // Music: the ESP32 has no speaker, so in the HTML5 edition the browser plays the music:
 // TidyOS streams the file from the card and tells the page what to play.
 
+#if __has_include("esp32/rom/tjpgd.h")
 #include "esp32/rom/tjpgd.h"
+#else
+#include "tjpgd_p4.h"          // ESP32-P4: no TJpgDec in its ROM, so a copy is built in
+#endif
 #include "png_read.h"
 #include "screen.h"
 #include "fileserver.h"
@@ -239,6 +243,9 @@ static std::string pvDecode(const std::string & path, int & outW, int & outH, in
       pvCloseOut(j.out); j.out = nullptr;
       free(j.stripe);
     }
+#ifndef __XTENSA__
+    free(jd.data);                                 // (P4 shim: the file it read, if jd_decomp didn't run)
+#endif
     free(work);
   } else if (!strcmp(e, "png")) {                   // PNG: row by row, shrunk to fit and dithered like the rest
     float sc = 1; int W = 0, H = 0, ow = 0, oh = 0, next = 0;

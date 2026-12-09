@@ -8,7 +8,7 @@
 //   hold 3 s        stopwatch page: reset
 // After 30 minutes without a press it dims; any press brightens it again (that press does nothing else).
 #include "config.h"
-#ifdef TIDYOS_V4
+#if defined(TIDYOS_V4) && !defined(TIDYOS_NO_OLED)
 #include <Arduino.h>
 #include <Wire.h>
 #include <WiFi.h>

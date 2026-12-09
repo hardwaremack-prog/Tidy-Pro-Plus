@@ -440,6 +440,135 @@ void openCalculator()
   CalcApp::inst->open();
 }
 
+// ====================================================================== Speaker (ESP32-P4 board only)
+// Plays MIDI songs on the board's own speaker (ES8311 + amplifier): the 20 songs built into the firmware to
+// test it, and any .mid files in the Music or MIDI folders. The board's MIDI synthesiser is in p4_board.cpp.
+#ifdef TIDYOS_P4
+#include "p4_board.h"
+#include "midi_songs.h"
+class SpeakerApp : public AppFrame {
+public:
+  static AppFrame * inst;
+  uiListBox * list;
+  uiLabel * now, * stat, * volLbl;
+  uiSlider * vol;
+  std::vector<std::string> files;      // .mid files found, after the built-in songs
+  bool playAll = false;
+  int playing = -1;
+
+  SpeakerApp() : AppFrame("Speaker", nextPos(440, 410), Size(440, 410), &inst) {
+    label("Songs built in to test the speaker, and .mid files in Music or MIDI:", cx, cy, 420, 16);
+    list = S(new uiListBox(this, Point(cx, cy + 20), Size(420, 240)));
+    list->items().takeStrings();
+    list->listBoxStyle().itemHeight = 18;
+    list->onDblClick = [this]() { play(list->firstSelectedItem(), false); };
+    int y = cy + 268;
+    button("Play", cx, y, 70)->onClick = [this]() { play(list->firstSelectedItem() < 0 ? 0 : list->firstSelectedItem(), false); };
+    button("Play all", cx + 76, y, 80)->onClick = [this]() { play(list->firstSelectedItem() < 0 ? 0 : list->firstSelectedItem(), true); };
+    button("Stop", cx + 162, y, 70)->onClick = [this]() { playAll = false; playing = -1; p4Stop(); };
+    button("Test chime", cx + 238, y, 96)->onClick = [this]() { playAll = false; playing = -1; p4PlayTestTone(); };
+    button("Rescan", cx + 340, y, 80)->onClick = [this]() { fill(); };
+    y += 32;
+    label("Volume", cx, y + 3, 54, 16);
+    vol = S(new uiSlider(this, Point(cx + 58, y + 1), Size(300, 20), uiOrientation::Horizontal));
+    vol->setup(0, 100, 10);
+    vol->sliderStyle().backgroundColor    = T.win;
+    vol->sliderStyle().slideColor         = T.face;
+    vol->sliderStyle().rangeColor         = T.accent;
+    vol->sliderStyle().gripColor          = T.text;
+    vol->sliderStyle().mouseOverGripColor = T.accent;
+    vol->sliderStyle().ticksColor         = T.shadow;
+    vol->setPosition(p4Volume());
+    vol->onChange = [this]() { p4SetVolume(vol->position()); showVol(); };
+    volLbl = label("", cx + 366, y + 3, 54, 16);
+    showVol();
+    y += 28;
+    now = label("", cx, y, 420, 18);
+    now->labelStyle().textFont = &FONT_std_14;
+    stat = label("", cx, y + 22, 420, 16);
+    fill();
+    onTimer = [this](uiTimerHandle) { tick(); };
+    startTimer(300);
+    tick();
+  }
+
+  void showVol() { char b[12]; snprintf(b, sizeof(b), "%d%%", p4Volume()); volLbl->setText(b); volLbl->repaint(); }
+
+  static void scan(const std::string & dir, std::vector<std::string> & out) {
+    DIR * d = opendir(dir.c_str());
+    if (!d) return;
+    struct dirent * e;
+    while ((e = readdir(d)) != nullptr && out.size() < 200) {
+      if (e->d_type == DT_DIR) continue;
+      const char * x = fileExt(e->d_name);
+      if (!strcmp(x, "mid") || !strcmp(x, "midi")) out.push_back(dir + "/" + e->d_name);
+    }
+    closedir(d);
+  }
+
+  void fill() {
+    files.clear();
+    scan(FLASH_HOME "/Music", files);
+    scan(FLASH_HOME "/MIDI", files);
+    if (gSDMounted) { scan(SD_MOUNT "/Music", files); scan(SD_MOUNT "/MIDI", files); scan(SD_MOUNT "/Documents", files); }
+    std::sort(files.begin(), files.end());
+    list->items().clear();
+    char b[128];
+    for (int i = 0; i < BUILTIN_SONG_COUNT; ++i) {
+      snprintf(b, sizeof(b), "%2d  %s  (%s)", i + 1, BUILTIN_SONGS[i].title, BUILTIN_SONGS[i].by);
+      list->items().append(b);
+    }
+    for (auto & f : files) { snprintf(b, sizeof(b), "     %s", f.c_str() + f.find_last_of('/') + 1); list->items().append(b); }
+    list->selectItem(playing >= 0 && playing < count() ? playing : 0);
+    list->repaint();
+  }
+
+  int count() { return BUILTIN_SONG_COUNT + (int)files.size(); }
+
+  void play(int i, bool all) {
+    if (i < 0 || i >= count()) return;
+    playAll = all;
+    playing = i;
+    bool ok = i < BUILTIN_SONG_COUNT ? p4PlayMidi(BUILTIN_SONGS[i].data, BUILTIN_SONGS[i].len, BUILTIN_SONGS[i].title)
+                                     : p4PlayMidiFile(files[i - BUILTIN_SONG_COUNT]);
+    if (!ok) { stat->setText(p4AudioOk() ? "That file couldn't be played (is it a MIDI file?)" : p4AudioStatus().c_str()); stat->repaint(); playing = -1; return; }
+    list->selectItem(i);
+    list->repaint();
+  }
+
+  uint32_t quiet = 0;
+  void tick() {
+    uint32_t pos, len;
+    p4SongTime(pos, len);
+    char b[160];
+    std::string t = p4SongTitle();
+    if (p4Playing()) {
+      snprintf(b, sizeof(b), "Playing: %s   %u:%02u / %u:%02u", t.c_str(), (unsigned)(pos / 60000), (unsigned)(pos / 1000 % 60), (unsigned)(len / 60000), (unsigned)(len / 1000 % 60));
+      quiet = 0;
+    } else {
+      snprintf(b, sizeof(b), "%s", p4AudioOk() ? "Stopped. Pick a song and press Play (or double-click it)." : p4AudioStatus().c_str());
+      // "Play all": on to the next one once this one has finished (a moment after, so a new song can start)
+      if (playAll && playing >= 0 && ++quiet >= 2) {
+        quiet = 0;
+        if (playing + 1 < count()) play(playing + 1, true); else { playAll = false; playing = -1; }
+      }
+    }
+    if (strcmp(now->text(), b)) { now->setText(b); now->repaint(); }
+    snprintf(b, sizeof(b), "%s - %d built-in, %d file%s%s", p4AudioStatus().c_str(), BUILTIN_SONG_COUNT, (int)files.size(), files.size() == 1 ? "" : "s", playAll ? " - playing them all" : "");
+    if (strcmp(stat->text(), b)) { stat->setText(b); stat->repaint(); }
+  }
+
+  void onClosing() override { }       // (the song keeps playing after the window closes: Stop stops it)
+};
+AppFrame * SpeakerApp::inst = nullptr;
+
+void openSpeaker()
+{
+  if (!SpeakerApp::inst) new SpeakerApp();
+  SpeakerApp::inst->open();
+}
+#endif
+
 // ====================================================================== Neat Lite (text editor)
 
 // Neat Lite: a small word processor. Fonts, sizes (slider), bold, underline, alignment,

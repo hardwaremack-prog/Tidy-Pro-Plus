@@ -1142,7 +1142,7 @@ static void apNetConfig()
   if (!ap) return;
   s_netMode = !s_captive && !gSet.hotspotCell;
   esp_netif_dhcps_stop(ap);
-  dhcps_offer_t give = (s_captive || s_netMode) ? 1 : 0;   // captive / "devices reach TidyOS": gateway + DNS = the board
+  tidy_dhcps_offer_t give = (s_captive || s_netMode) ? 1 : 0;   // captive / "devices reach TidyOS": gateway + DNS = the board
   esp_netif_dhcps_option(ap, ESP_NETIF_OP_SET, ESP_NETIF_ROUTER_SOLICITATION_ADDRESS, &give, sizeof(give));
   esp_netif_dhcps_option(ap, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER, &give, sizeof(give));
   if (give) {
@@ -1228,7 +1228,7 @@ static void apStart()
     esp_netif_t * apif = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
     if (apif) {
       esp_netif_dhcps_stop(apif);
-      dhcps_offer_t none = 0;
+      tidy_dhcps_offer_t none = 0;
       esp_netif_dhcps_option(apif, ESP_NETIF_OP_SET, ESP_NETIF_ROUTER_SOLICITATION_ADDRESS, &none, sizeof(none));
       esp_netif_dhcps_option(apif, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER, &none, sizeof(none));
       esp_netif_dhcps_start(apif);

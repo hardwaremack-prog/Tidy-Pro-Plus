@@ -46,7 +46,12 @@
 #include "soc/frc_timer_reg.h"
 #endif
 #include "esp_timer.h"
+#include "esp_idf_version.h"
+#if ESP_IDF_VERSION_MAJOR >= 5 && !__has_include("rom/lldesc.h")
+#include "hal/dma_types.h"
+#else
 #include "rom/lldesc.h"
+#endif
 
 #ifdef ARDUINO
 #include "Arduino.h"
@@ -1052,6 +1057,7 @@ ChipPackage getChipPackage();
 
 #ifndef FABGL_EMULATED
 
+#if __XTENSA__
 inline __attribute__((always_inline)) uint32_t getCycleCount() {
   uint32_t ccount;
   __asm__ __volatile__(
@@ -1061,6 +1067,12 @@ inline __attribute__((always_inline)) uint32_t getCycleCount() {
   );
   return ccount;
 }
+#else
+}
+#include "esp_cpu.h"
+namespace fabgl {
+inline __attribute__((always_inline)) uint32_t getCycleCount() { return (uint32_t)esp_cpu_get_cycle_count(); }   // RISC-V (ESP32-P4)
+#endif
 
 #endif
 

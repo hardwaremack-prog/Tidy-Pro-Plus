@@ -15,6 +15,12 @@
 #   RadioLib 7.1.2, U8g2, NimBLE-Arduino 1.4.3, ESPAsyncWebServer 3.3.23 + ArduinoJson 7 (for The Shelf)
 #   source/ShelfDual/libraries (The Shelf's own SD + AsyncTCP)
 # The Shelf's web app image comes ready-made from The Shelf's installer site (SHELF_WWW=... to override).
+#
+# Waveshare ESP32-P4-WIFI6-Touch-LCD-7B (ONLY=p4, or P4=1 to add it to a full build): the ESP32-P4 is only in
+# arduino-esp32 core 3.x (3.3.13 used), so it builds from its own sketchbook, P4_USER_DIR (default ~/Arduino-p4),
+# with that core in $P4_USER_DIR/hardware/espressif/esp32. No extra libraries: it uses FabGL from this repo,
+# and the core's own I2S, Wire, SD_MMC, USB host and MIPI-DSI drivers. TidyOS Pro only (no Shelf), every app on,
+# with source/TidyOSPro/partitions-p4.csv (32 MB flash). The songs for its Speaker app: tools/midi2h.py.
 set -euo pipefail
 cd "$(dirname "$0")"
 VER=$(sed -n 's/^#define TIDYOS_VERSION "\(.*\)"/\1/p' source/TidyOSPro/config.h)
@@ -30,7 +36,22 @@ fi
 cp source/TidyOSPro/partitions.csv source/TidyBoot/partitions.csv
 cp source/TidyOSPro/partitions.csv source/ShelfDual/ShelfV4/partitions.csv
 
-for v in ${ONLY:-v4 r8 v3 xiao}; do
+TARGETS="${ONLY:-v4 r8 v3 xiao${P4:+ p4}}"
+for v in $TARGETS; do
+  if [ $v = p4 ]; then                       # ESP32-P4 7" touch board: core 3.x from its own sketchbook
+    P4U="${P4_USER_DIR:-$HOME/Arduino-p4}"
+    rm -rf "$B/src-p4"; mkdir -p "$B/src-p4"; cp -a source/TidyOSPro source/TidyBoot "$B/src-p4/"
+    cp source/TidyOSPro/partitions-p4.csv "$B/src-p4/TidyOSPro/partitions.csv"
+    cp source/TidyOSPro/partitions-p4.csv "$B/src-p4/TidyBoot/partitions.csv"
+    F="espressif:esp32:esp32p4:ChipVariant=postv3,PSRAM=enabled,FlashSize=32M,FlashMode=qio,USBMode=hwcdc,CDCOnBoot=default,PartitionScheme=custom"
+    ARDUINO_DIRECTORIES_USER="$P4U" arduino-cli compile --fqbn "$F" --library "$PWD/libraries/FabGL" \
+      --build-property "compiler.cpp.extra_flags=-DTIDYOS_HTML5 -DTIDYOS_P4 -DTIDY_ALL_APPS=1" \
+      --build-property "compiler.c.elf.extra_flags=-Wl,--wrap=ff_disk_read -Wl,--wrap=ff_disk_write" \
+      --build-property "upload.maximum_size=7340032" --build-path "$B/b-p4" "$B/src-p4/TidyOSPro"
+    ARDUINO_DIRECTORIES_USER="$P4U" arduino-cli compile --fqbn "$F" --build-property "compiler.cpp.extra_flags=-DTIDYOS_P4" \
+      --build-property "upload.maximum_size=1048576" --build-path "$B/b-bootp4" "$B/src-p4/TidyBoot"
+    continue
+  fi
   psram=enabled; sfx=""; flash=16M; xf=""; SK=source/TidyOSPro; BK=source/TidyBoot; usb="USBMode=hwcdc,CDCOnBoot=cdc"; maxapp=3145728
   [ $v = r8 ] && psram=opi && sfx=r8
   if [ $v = v3 ]; then                       # Heltec V3: 8 MB flash, no PSRAM, its own partition table

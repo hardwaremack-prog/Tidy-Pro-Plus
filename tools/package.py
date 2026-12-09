@@ -99,3 +99,32 @@ for b, sfx, ssfx in (('v4', '', ''), ('v4-r8', 'r8', 'r8'), ('v4-mmc', '', 'mmc'
         if not reuse: json.dump({'version': shelf_version(), 'app': sid + '-app.bin.gz', 'appSize': len(sapp), 'www': sid + '-www.bin.gz', 'wwwSize': len(www)},
                   open(os.path.join(ota, sid + '.json'), 'w'))
     print(f'{b}: menu {len(menu)//1024} KB, TidyOS Pro {len(app)//1024} KB of {(SHELF-TIDY)//1024} KB')
+
+# ---- Waveshare ESP32-P4-WIFI6-Touch-LCD-7B (ESP32-P4, 32 MB flash, partitions-p4.csv): TidyOS Pro only.
+# Built on arduino-esp32 core 3.x (b-p4 = the full build, b-bootp4 = its boot menu). The P4's bootloader sits at
+# 0x2000 (not 0x0), and its slots are bigger: boot menu at 0x10000 (1 MB), TidyOS Pro at 0x110000 (7 MB).
+P4_MENU, P4_TIDY, P4_SLOT = 0x10000, 0x110000, 0x700000
+s3, boot = os.path.join(bd, 'b-p4'), os.path.join(bd, 'b-bootp4')
+if os.path.exists(os.path.join(s3, 'TidyOSPro.ino.bin')) and os.path.exists(os.path.join(boot, 'TidyBoot.ino.bin')):
+    bl = rd(os.path.join(s3, 'TidyOSPro.ino.bootloader.bin'))
+    pt = rd(os.path.join(s3, 'TidyOSPro.ino.partitions.bin'))
+    menu = rd(os.path.join(boot, 'TidyBoot.ino.bin'))
+    app = rd(os.path.join(s3, 'TidyOSPro.ino.bin'))
+    assert len(bl) <= 0x6000 and len(menu) <= P4_TIDY - P4_MENU and len(app) <= P4_SLOT, 'P4 image too big'
+    open(os.path.join(fw, 'tidyos-pro-p4-full.bin'), 'wb').write(app)
+    bootimg = bytearray(b'\xff' * 0x9000); bootimg[0x2000:0x2000 + len(bl)] = bl; bootimg[0x8000:0x8000 + len(pt)] = pt
+    open(os.path.join(fw, 'pro-p4-boot.bin'), 'wb').write(bootimg)
+    main = bytearray(b'\xff' * (P4_TIDY + len(app) - 0xE000))
+    place(main, P4_MENU, menu, 0xE000); place(main, P4_TIDY, app, 0xE000)
+    open(os.path.join(fw, 'pro-p4-main.bin'), 'wb').write(main)
+    name = 'TidyOS Pro for Waveshare ESP32-P4-WIFI6-Touch-LCD-7B'
+    json.dump({'name': name, 'version': ver, 'new_install_prompt_erase': True,
+               'builds': [{'chipFamily': 'ESP32-P4', 'parts': [{'path': 'firmware/pro-p4-boot.bin', 'offset': 0},
+                                                              {'path': 'firmware/pro-p4-main.bin', 'offset': 0xE000}]}]},
+              open(os.path.join(root, 'manifest-pro-p4-install.json'), 'w'), indent=2)
+    json.dump({'name': name, 'version': ver,
+               'tidyos': {'version': ver, 'app': 'firmware/tidyos-pro-p4-full.bin', 'size': len(app), 'sha256': hashlib.sha256(app).hexdigest()}},
+              open(os.path.join(root, 'manifest-pro-p4.json'), 'w'), indent=2)
+    print(f'p4: menu {len(menu)//1024} KB, TidyOS Pro {len(app)//1024} KB of {P4_SLOT//1024} KB')
+else:
+    print('skipping p4 (not built)')

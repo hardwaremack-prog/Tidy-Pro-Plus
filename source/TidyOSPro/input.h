@@ -27,3 +27,7 @@ std::string inputStatus();               // short human readable status
 void inputBootGrab(bool on);
 bool inputBootClick(int & x, int & y);   // true once per click
 int  inputBootKey();                     // HID usage of a pressed key, or -1
+// keyboard + mouse from the browser (HTML5), and on the ESP32-P4 from USB and the touch screen
+void inputWebKey(uint8_t usage, uint8_t mods, bool down);        // HID usage + modifier bits
+void inputWebMouse(int x, int y, int wheel, uint8_t buttons);   // absolute, screen pixels
+void inputRelMouse(int dx, int dy, int wheel, uint8_t buttons); // relative (USB mice)
