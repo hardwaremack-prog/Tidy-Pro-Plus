@@ -1179,6 +1179,7 @@ bool screenStaPaused() { return s_staPaused; }
 
 static void apStart()
 {
+  ESP_LOGI("TidyOS", "apStart: entry (s_ap=%d)", (int)s_ap);
   if (s_ap) return;
   static bool logged = false;
   if (!logged) {
@@ -1202,7 +1203,8 @@ static void apStart()
   // still holding from before: Windows then refuses it - "transmit failed. General failure" - and keeps asking).
   static uint8_t leaseStart = 0;
   leaseStart = 20 + (esp_random() % 21) * 10;            // .20 to .220 (the block runs to +10, clear of .250)
-  WiFi.softAP(apName.c_str(), SCREEN_AP_PASS, WiFi.status() == WL_CONNECTED ? WiFi.channel() : 1, 0, 4);
+  bool apOk = WiFi.softAP(apName.c_str(), SCREEN_AP_PASS, WiFi.status() == WL_CONNECTED ? WiFi.channel() : 1, 0, 4);
+  ESP_LOGI("TidyOS", "apStart: softAP returned %d", (int)apOk);
   WiFi.softAPConfig(IPAddress(10, 1, 1, 250), IPAddress(10, 1, 1, 250), IPAddress(255, 255, 255, 0), IPAddress(10, 1, 1, leaseStart));
   // 15 dBm: reaches a laptop across the room or the next one (11 dBm was too weak for some Windows PCs),
   // still well short of the peaks that can dip the 3.3 V supply
@@ -1236,8 +1238,22 @@ static void apStart()
   }
   s_ap = true;
   s_apSince = millis();
+  ESP_LOGI("TidyOS", "apStart: exit, hotspot \"%s\" up, IP %s", apName.c_str(), WiFi.softAPIP().toString().c_str());
   netMdnsRefresh();
   Serial.printf("[TidyOS] setup hotspot \"%s\" (password %s) - open http://%s\n", SCREEN_AP_NAME, SCREEN_AP_PASS, WiFi.softAPIP().toString().c_str());
+}
+
+// v5 (P4): start the setup hotspot from setup(), on the Arduino loop task.
+// apManage() in screenTask (core 0) is supposed to do this, but on the P4 it
+// never completes there, so the hotspot never appears; the Phase 0 spike
+// starts its AP from setup() and works. apManage() still takes over
+// management afterwards (it sees s_ap and won't re-start).
+void screenStartAp()
+{
+  if (!gSet.ssid.length() || gSet.hotspot) {
+    ESP_LOGI("TidyOS", "screenStartAp: starting hotspot from setup() (no saved Wi-Fi / hotspot mode)");
+    apStart();
+  }
 }
 
 static void apStop()
@@ -1263,8 +1279,8 @@ static void apManage()
   uint32_t now = millis();
   if (sta) { if (!s_connSince) s_connSince = now; } else s_connSince = 0;
   // no Wi-Fi set up, or it hasn't connected 25 s after start: open the hotspot
-  if (!s_ap && !sta && (!gSet.ssid.length() || now > 25000)) apStart();
-  if (!s_ap && gSet.hotspot) apStart();                         // "Run TidyOS Hotspot" in Settings
+  if (!s_ap && !sta && (!gSet.ssid.length() || now > 25000)) { ESP_LOGI("TidyOS", "apManage: starting hotspot (no saved Wi-Fi / 25 s up)"); apStart(); }
+  if (!s_ap && gSet.hotspot) { ESP_LOGI("TidyOS", "apManage: starting hotspot (hotspot mode on)"); apStart(); }   // "Run TidyOS Hotspot" in Settings
   {                                                             // devices on the hotspot, no home Wi-Fi: stop searching
     // (put back in 3.6.4 after 3.6.1 took it out: away from home - at work, in the car - the board kept hunting
     // for home Wi-Fi, each hunt hopped the radio off the hotspot's channel, and the phone on the hotspot took

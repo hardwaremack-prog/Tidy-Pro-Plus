@@ -1723,8 +1723,9 @@ void sdTurnOff()
 // The screen memory keeps working (the browser reads it); only the pins stop being VGA outputs.
 static void releaseVgaPins()
 {
-#ifdef TIDYOS_V4
-  return;
+#if defined(TIDYOS_V4) || defined(TIDYOS_P4)
+  return;   // V4: no VGA pins to free; P4: the VGA pins are all GPIO_NUM_NC, and
+            // resetting them logs 8 harmless "GPIO number error" lines (v4 log)
 #endif
   for (gpio_num_t p : { VGA_RED1, VGA_RED0, VGA_GREEN1, VGA_GREEN0, VGA_BLUE1, VGA_BLUE0, VGA_HSYNC, VGA_VSYNC })
     gpio_reset_pin(p);
@@ -2415,6 +2416,12 @@ void setup()
   std::set_new_handler(lowMemoryWait);
   memLog("start");
   netBegin();       // Wi-Fi radio
+#ifdef TIDYOS_HTML5
+  screenStartAp();  // v5: start the setup hotspot here, on the Arduino loop task (mirrors the
+                    // Phase 0 spike, whose AP works). apManage() in screenTask never completes
+                    // it on the P4, so the hotspot never appeared; it still takes over
+                    // management afterwards (it sees the AP running and won't re-start).
+#endif
   memLog("Wi-Fi");
 
 #ifdef TIDYOS_HTML5

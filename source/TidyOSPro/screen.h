@@ -1,5 +1,9 @@
 // TidyOS HTML5 edition: the desktop is shown and controlled in a web browser
 #pragma once
+#include "config.h"   // v5: must come first — this header's real declarations need
+// TIDYOS_HTML5, which config.h defines for the P4 (and S3). core.cpp and apps.cpp
+// include screen.h before core.h/config.h, so without this they saw the inline
+// stubs below and the desktop + hotspot never started (v4's missing hotspot).
 #include <string>
 #include <functional>
 #include <stdint.h>
@@ -10,6 +14,7 @@
 
 #ifdef TIDYOS_HTML5
 void        screenBegin();       // start the web screen server (+ setup hotspot when needed)
+void        screenStartAp();     // v5: start the setup hotspot now, from setup() on the loop task (apManage() takes over after)
 bool        screenViewer();      // a browser is connected
 bool        screenApOn();        // the TidyOS-Setup hotspot is running
 bool        screenStaPaused();   // not looking for home Wi-Fi while devices use the hotspot
@@ -34,6 +39,7 @@ int         screenMediaEpoch();           // changes with every new browser page
 void        screenResend(int y0, int y1);   // send these screen rows to the browser again, exactly
 #else
 inline void        screenBegin()  {}
+inline void        screenStartAp() {}
 inline bool        screenViewer() { return false; }
 inline bool        screenApOn()   { return false; }
 inline bool        screenStaPaused() { return false; }

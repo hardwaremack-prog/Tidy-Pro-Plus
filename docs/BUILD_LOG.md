@@ -781,3 +781,256 @@ confirmed on the board.
 Noted for Phase 2 (not built here): a boot splash screen like RigDeck's
 ("TidyOS-Pro by AC9HP"). It needs the LCD, which is dark in Phase 1 — nothing
 can show until the firmware boots and the LCD is brought up.
+## 2026-12-08 (evening) — TidyOS v4: v3 source, ChipVariant=postv3 (the ONLY change)
+
+Both postv3 minimal variants booted on Wayne's board (Variant A IDE-exact and
+Variant B postv3 + TidyOS settings), so postv3 is confirmed as the fix and
+PSRAM on / 32M / P4 table are fine with it. v4 is the real TidyOS rebuilt
+with the same fix and nothing else changed.
+
+### v4 build (core 4.0.0, arduino-cli 1.6.0, bundled esptool 5.3.1)
+
+FQBN — v3's FQBN with ONLY ChipVariant changed prev3 → postv3:
+`esp32:esp32:esp32p4:ChipVariant=postv3,PSRAM=enabled,FlashSize=32M,PartitionScheme=app5M_fat24M_32MB,CDCOnBoot=default,DebugLevel=info,UploadSpeed=921600`
+Sketch source: `merged-check/source/TidyOSPro`, verified identical to the
+fork's `esp32-p4` branch at `f14f5e8` (core.cpp diff 0 lines,
+partitions-p4.csv md5 `2af40cd11ff74f01b65ca0b0701ea193` — same as the fork).
+Libraries: `merged-check/libraries` (patched FabGL). Build path
+`build-merged-p4-v4`, log `build-merged-p4-v4.log`, script
+`run-p4-v4-build.sh` (same swap-partitions-p4.csv dance as v2/v3; the S3
+dual-boot partitions.csv was restored afterwards).
+**PASS, 0 errors, 0 warnings** (the "Error initializing instance"
+index-download noise is the known harmless one, same as every VM build).
+Program 2,556,726 bytes (54%), globals 69,224 bytes (21%) — 12,244 bytes
+smaller than v3's sketch size (postv3 codegen). `CDCOnBoot=0` in all 134
+compile units (Serial = UART0), `CORE_DEBUG_LEVEL=3` in all 134 units
+(DebugLevel=info). Flash offsets unchanged (bootloader 0x2000, partitions
+0x8000, boot_app0 0xe000, app 0x10000), so `manifest-pro-p4.json` needs no
+change. No sketch, config.h, or partitions-p4.csv change; no binaries
+pushed to GitHub.
+
+Verified by parsing the app binary and the 32 MB merged image:
+- App header valid: magic 0xE9, 8 segments, flash byte 0x5f (32MB/80M),
+  entry 0x4ff2255c. App ends 0x2811a0, factory slot ends 0x410000 —
+  1,633,888 bytes spare, no overlap with ota_0.
+- Version print + diagnostic strings PRESENT in the app binary:
+  `[TidyOS] TidyOS Pro 3.6.8 (ESP32-P4 port, Phase 1) starting...`,
+  `flash size:`, `PSRAM:`, `heap free:`, `factory partition:`,
+  `ota_0 partition:`, `running partition:`, `[TidyOS Pro] 3.6.8`,
+  `tidyos123`, `10.1.1.250`, `[TidyOS] no Wi-Fi saved yet`.
+- Note: the literal `"[TidyOS] hotspot:"` log line is absent from the v4
+  binary — but it is absent from the v3 binary too. Its function
+  `apNetConfig()` (screen.cpp:1139) is defined but never called, so the
+  linker eliminates it and its strings in both builds. The live AP path is
+  `apStart()` (screen.cpp:1180, called from four places); the AP name
+  prefix `TidyOS-`, password `tidyos123`, and `10.1.1.250` are all present.
+  Pre-existing quirk, not a v4 regression.
+- Merged image: partition magic `aa50` at 0x8000, app magic 0xE9 at
+  0x10000, bootloader magic 0xE9 at 0x2000, app/bootloader/partitions
+  regions byte-identical to the .bin files, ota_0 all 0xFF, flash top
+  within 32 MB. Partitions decode to the P4 table (tidyos factory
+  0x10000/0x400000, tidyos_ota 0x410000/0x400000, www, tidyfs, ffat,
+  coredump).
+
+### Firmware v4 (use this, not v3)
+
+`TidyOSPro/firmware-merged-v4/`:
+- `TidyOSPro-merged.ino.bin` — 2,560,416 bytes, md5
+  `5aa03da9b1c9182d31f813058eb11be0` (10,176 bytes smaller than v3's app)
+- `TidyOSPro-merged.ino.merged.bin` — 32 MB full image, md5
+  `d30b4a97b23e6b241e2489d823fb6ec4`
+- `TidyOSPro-merged.ino.partitions.bin` — md5
+  `a7ec989919774a81702998cb504806b9` (identical to v2/v3 — same P4 table)
+- `TidyOSPro-merged.ino.bootloader.bin` — 21,904 bytes, md5
+  `92088d6e44987cb27ee7bd9d53488601` — **BYTE-IDENTICAL to Variant B's
+  bootloader** (same FQBN), the expected cross-check. Entry 0x4ffab2c0,
+  same as the IDE bootloader.
+- `boot_app0.bin` — md5 `e6327541e2dc394ca2c3b3280ac0f39f` (unchanged)
+- Plus `.elf` (md5 `cb910c646ce20e60d6865e194af56106`) and `flash.bat`.
+- Zip `tidyos-p4-firmware-v4.zip` — 1,428,754 bytes, md5
+  `06a697521f318c4e7d1351fc7f6c529a` (four .bin files + flash.bat,
+  contents verified byte-identical to the folder).
+
+Flash (close the serial monitor first): `.\flash.bat 5` in PowerShell
+(for COM5). Expected on the USB TO UART monitor at 115200:
+```
+[TidyOS] TidyOS Pro 3.6.8 (ESP32-P4 port, Phase 1) starting...
+[TidyOS] flash size: 33554432 bytes (32.0 MB)
+[TidyOS] PSRAM: 16777216 bytes (16.0 MB), free ...
+[TidyOS] heap free: ...
+[TidyOS] factory partition: tidyos at 0x10000 size 0x400000
+[TidyOS] ota_0 partition: tidyos_ota at 0x410000 size 0x400000
+[TidyOS] running partition: tidyos
+[TidyOS Pro] 3.6.8 (ESP32-P4 7-inch) starting
+... then the existing setup lines, and (if setup completes) the hotspot
+TidyOS-XXXXXX (password tidyos123), desktop at http://10.1.1.250
+```
+
+### How to read the hardware result (still to be confirmed)
+
+- **v4 boots (version print + hotspot + desktop):** postv3 was the fix,
+  Phase 1 is unblocked. Next: LCD bring-up + the "TidyOS-Pro by AC9HP"
+  splash (Phase 2), and update the web flasher's firmware files to v4.
+- **v4 does NOT boot:** unexpected — both postv3 minimal variants booted
+  with these exact settings, so the hang would be inside TidyOS itself
+  (not the shared layer). Fallback: build TidyOS in the Arduino IDE from
+  the fork's esp32-p4 branch using the IDE instructions
+  (`ide-build-instructions.md` — postv3 + PSRAM on + 32M + P4 table),
+  and if that boots, diff its binaries against the VM v4 to find what
+  differs; if the IDE TidyOS also fails, bisect TidyOS by stripping
+  setup() to just the version print + delay loop and re-adding init
+  steps one at a time (Wi-Fi/C6 → FabGL → SD → Preferences).
+
+## 2026-12-08 (evening) — TidyOS v5: start the AP from setup(), fix the missing hotspot
+
+v4 booted on Wayne's board (serial log 2026-12-08 19:32: PSRAM, Preferences,
+ESP-Hosted Wi-Fi init) but **no hotspot appeared** and the version print was
+not visible in the capture. The log ended at 2.6 s with 8x
+`gpio_reset_pin(498)` errors. Investigation found the hotspot was never
+started at all — and the root cause was bigger than the AP call site.
+
+### Root cause: include order made the screen functions inline stubs (v4)
+
+`core.cpp` includes `"screen.h"` at line 10 but `"core.h"` (which includes
+`config.h`, which defines `TIDYOS_HTML5` for the P4) only at line 26.
+`apps.cpp` has the same order (screen.h line 3, core.h line 11). So when
+`screen.h` was processed for those files, `TIDYOS_HTML5` was undefined and
+they got the `#else` inline stubs (`inline void screenBegin() {}`,
+`inline void screenStartAp() {}`, `screenApOn()` returning false, ...).
+`screen.cpp` itself includes `config.h` first, so it compiled the real
+functions — but nothing ever called them. Result in v4: the desktop/web
+server never started, `apManage()` never ran, the AP was never started,
+and no hotspot could appear. The binary proof: v4's app had NO
+`apStart`/`"[TidyOS] setup hotspot"` strings and no `screenBegin`/
+`screenStartAp` symbols, while `screen.cpp.o` contained them all.
+
+Why S3 never hit this: the S3 build passes `-DTIDYOS_HTML5` on the command
+line (`compiler.cpp.extra_flags` in `run-merged-s3.sh`), so the macro is
+defined before any header is processed and include order doesn't matter.
+The P4 build had no such flag and relied on `config.h`.
+
+### v5 changes (source, on top of v4 — nothing else changed)
+
+1. **AP from `setup()`**: new `screenStartAp()` (screen.h decl, screen.cpp
+   def after `apStart()`; calls `apStart()` only when no SSID is saved or
+   hotspot mode is on, mirroring `apManage()`'s condition). `core.cpp`
+   `setup()` calls it synchronously right after `netBegin()`, guarded by
+   `#ifdef TIDYOS_HTML5`. Mirrors the Phase 0 spike, whose AP works.
+   `apManage()` still takes over management afterwards.
+2. **`releaseVgaPins()` guard**: `#ifdef TIDYOS_V4` →
+   `#if defined(TIDYOS_V4) || defined(TIDYOS_P4)`. Silences the 8
+   `gpio_reset_pin(498)` errors on P4 (the VGA pins are all `GPIO_NUM_NC`).
+3. **`ESP_LOGI` tracing** (tag `"TidyOS"`) in screen.cpp: `apStart()`
+   entry, the `WiFi.softAP()` return value, exit after `s_ap = true`, a log
+   in `screenStartAp()`, and logs in `apManage()` at both `apStart()` call
+   sites. Makes the next serial log decisive.
+4. **Include-order fix (the actual root cause)**: `screen.h` now includes
+   `"config.h"` first, so it always sees the real `TIDYOS_HTML5` value no
+   matter who includes it. The P4 build script also passes
+   `-DTIDYOS_HTML5` (`compiler.cpp.extra_flags`), mirroring the S3 build.
+   Belt and braces: either fix alone would do it; both together make the
+   failure mode impossible to reintroduce by reordering includes.
+
+Note: the first v5 build (before fix 4) compiled clean but its app binary
+had NONE of the new `ESP_LOGI` strings and no `screenBegin`/`screenStartAp`
+symbols — the stubs were still in effect, which is how the root cause was
+found. That build was discarded; the v5 below is the rebuild with fix 4.
+
+### v5 build (core 4.0.0, arduino-cli 1.6.0, bundled esptool 5.3.1)
+
+FQBN — v4's FQBN plus the `-DTIDYOS_HTML5` build property:
+`esp32:esp32:esp32p4:ChipVariant=postv3,PSRAM=enabled,FlashSize=32M,PartitionScheme=app5M_fat24M_32MB,CDCOnBoot=default,DebugLevel=info,UploadSpeed=921600`
+Sketch source: `merged-check/source/TidyOSPro` (v5 edits + include fix).
+Libraries: `merged-check/libraries` (patched FabGL). Build path
+`build-merged-p4-v5`, log `build-merged-p4-v5.log`, script
+`run-p4-v5-build.sh` (same swap-partitions-p4.csv dance; the S3 dual-boot
+partitions.csv was restored afterwards).
+**PASS, 0 errors, 0 warnings** (the "Error initializing instance"
+index-download noise is the known harmless one, same as every VM build).
+Program 2,657,972 bytes (56%), globals 78,480 bytes (23%) — ~101 KB larger
+than the first (stubbed) v5 build, because the screen/desktop code is now
+actually linked. `CDCOnBoot=0` (Serial = UART0), `CORE_DEBUG_LEVEL=3`
+(DebugLevel=info). Flash offsets unchanged, so `manifest-pro-p4.json`
+needs no change. No binaries pushed to GitHub.
+
+Verified by parsing the app binary and the 32 MB merged image:
+- App header valid: magic 0xE9, 8 segments, flash byte 0x5f (32MB/80M),
+  entry 0x4ff2255c (same as v4). App ends 0x299d20, factory slot ends
+  0x410000 — 1,532,640 bytes spare, no overlap with ota_0.
+- Version print + diagnostic strings PRESENT, plus `tidyos123` and
+  `10.1.1.250`.
+- The new `ESP_LOGI` strings PRESENT: `apStart: entry`,
+  `apStart: softAP returned`, `apStart: exit, hotspot`,
+  `screenStartAp: starting hotspot`, `apManage: starting hotspot`, and
+  `[TidyOS] setup hotspot`.
+- `screenBegin`, `screenStartAp`, `apStart`, `screenTask` all present as
+  symbols in the .elf; `core.cpp.o` now references `screenBegin` /
+  `screenStartAp` / `screenApOn` (the real functions, not stubs).
+- Merged image: partition magic `aa50` at 0x8000, app magic 0xE9 at
+  0x10000, bootloader magic 0xE9 at 0x2000, app/bootloader/partitions
+  regions byte-identical to the .bin files, ota_0 all 0xFF, flash top
+  within 32 MB. Partitions decode to the P4 table.
+
+### S3 regression (core 2.0.17, same run)
+
+- S3 base: **PASS, 0 errors, 0 warnings**. Program 2,431,005 bytes (77%).
+- S3 full (`-DTIDY_ALL_APPS=1`): **PASS, 0 errors, 0 warnings**. Program
+  2,776,093 bytes (88%), globals 101,952 bytes (31%).
+- First S3 attempt failed on a missing `pyserial` (wiped by a VM restart);
+  reinstalled pyserial 3.5 and both builds passed. Not a v5 breakage.
+
+### Firmware v5 (use this, not v4)
+
+`TidyOSPro/firmware-merged-v5/`:
+- `TidyOSPro-merged.ino.bin` — 2,661,664 bytes, md5
+  `84ae8e2a73fbc29ae23e9ea084c37c4d`
+- `TidyOSPro-merged.ino.merged.bin` — 32 MB full image, md5
+  `e181555ae731b46cef57976b818479b9`
+- `TidyOSPro-merged.ino.partitions.bin` — md5
+  `a7ec989919774a81702998cb504806b9` (identical to v2/v3/v4 — same P4 table)
+- `TidyOSPro-merged.ino.bootloader.bin` — 21,904 bytes, md5
+  `92088d6e44987cb27ee7bd9d53488601` — **BYTE-IDENTICAL to v4's bootloader**
+  (same FQBN). Entry 0x4ffab2c0, same as the IDE bootloader.
+- `boot_app0.bin` — md5 `e6327541e2dc394ca2c3b3280ac0f39f` (unchanged)
+- Plus `.elf` (md5 `2295571c843ce3a1b4aec215ba817380`) and `flash.bat`.
+- Zip `tidyos-p4-firmware-v5.zip` — 1,473,530 bytes, md5
+  `25dce9ff8b542f68d1557e67564327de` (four .bin files + flash.bat,
+  contents verified byte-identical to the folder).
+
+Flash (close the serial monitor first): `.\flash.bat 5` in PowerShell
+(for COM5). Expected on the USB TO UART monitor at 115200:
+```
+[TidyOS] TidyOS Pro 3.6.8 (ESP32-P4 port, Phase 1) starting...
+[TidyOS] flash size: 33554432 bytes (32.0 MB)
+[TidyOS] PSRAM: 16777216 bytes (16.0 MB), free ...
+[TidyOS] heap free: ...
+[TidyOS] factory partition: tidyos at 0x10000 size 0x400000
+[TidyOS] ota_0 partition: tidyos_ota at 0x410000 size 0x400000
+[TidyOS] running partition: tidyos
+[TidyOS Pro] 3.6.8 (ESP32-P4 7-inch) starting
+... then the existing setup lines, including the new v5 lines:
+screenStartAp: starting hotspot from setup() (no saved Wi-Fi / hotspot mode)
+apStart: entry (s_ap=0)
+apStart: softAP returned 1
+apStart: exit, hotspot "TidyOS-XXXXXX" up, IP 10.1.1.250
+[TidyOS] setup hotspot "TidyOS-XXXXXX" (password tidyos123) - open http://10.1.1.250
+... then the hotspot TidyOS-XXXXXX (password tidyos123), desktop at http://10.1.1.250
+```
+
+### How to read the hardware result (still to be confirmed)
+
+- **v5 boots with hotspot + desktop:** the root cause is fixed and Phase 1
+  is unblocked. Next: LCD bring-up + the "TidyOS-Pro by AC9HP" splash
+  (Phase 2), and update the web flasher's firmware files to v5.
+- **v5 boots but still no hotspot:** the new log lines are decisive — if
+  `screenStartAp` never appears, `setup()` isn't reaching it; if `apStart:
+  entry` appears but `softAP returned 0`, the C6/esp-hosted link is refusing
+  the AP (try the RigDeck C6 firmware fallback); if `apStart: exit` appears
+  but no network is visible, the AP is up but the radio isn't transmitting
+  (check the C6 firmware / antenna). The fallback probe is a minimal app
+  that creates a core-0 task calling `WiFi.softAP()`, to prove whether a
+  non-Arduino task can start an AP at all.
+- **v5 does NOT boot:** unexpected — the boot path is unchanged from v4
+  (same bootloader, same FQBN, same partitions) and v4 booted. Fallback:
+  build TidyOS in the Arduino IDE from the fork's `esp32-p4` branch using
+  `ide-build-instructions.md` and diff its binaries against the VM v5.
