@@ -243,6 +243,7 @@ static void touchTask(void *)
     if (n > 0) {
       int tx = b[2] | b[3] << 8, ty = b[4] | b[5] << 8;   // first point (after its track id)
       tx = tx * LCD_W / s_gtW; ty = ty * LCD_H / s_gtH;
+      tx = LCD_W - 1 - tx; ty = LCD_H - 1 - ty;           // this panel's GT911 reports both axes mirrored (Waveshare's BSP: mirror_x, mirror_y)
       x = (tx - OUT_X) * SCREEN_W / OUT_W;
       y = ty * SCREEN_H / OUT_H;
       x = x < 0 ? 0 : x >= SCREEN_W ? SCREEN_W - 1 : x;
@@ -260,6 +261,10 @@ static void touchTask(void *)
 
 static bool touchBegin()
 {
+  // the GT911 needs ~200 ms after power-up before it answers (nothing drives its reset pin on this board): keep asking
+  // for up to a second at both of its addresses
+  for (int attempt = 0; attempt < 10; ++attempt) {
+  if (attempt) delay(100); else if (millis() < 300) delay(300 - millis());
   for (uint8_t a : { (uint8_t)0x5D, (uint8_t)0x14 }) {
     s_gtAddr = a;
     uint8_t id[4] = { 0 };
@@ -273,6 +278,7 @@ static bool touchBegin()
       xTaskCreatePinnedToCore(touchTask, "touch", 4096, nullptr, 3, nullptr, 0);
       return true;
     }
+  }
   }
   s_gtAddr = 0;
   Serial.println("[Touch] no GT911 found");

@@ -105,6 +105,9 @@ inline bool gtRead(uint16_t reg, uint8_t * b, int n)
 inline bool touchBegin()
 {
   Wire.begin(7, 8, 400000);
+  // the GT911 needs ~200 ms after power-up before it answers: keep asking for up to a second, at both addresses
+  for (int attempt = 0; attempt < 10; ++attempt) {
+  if (attempt) delay(100); else if (millis() < 300) delay(300 - millis());
   for (uint8_t a : { (uint8_t)0x5D, (uint8_t)0x14 }) {
     gtAddr = a;
     uint8_t id[4], r[4];
@@ -112,6 +115,7 @@ inline bool touchBegin()
       if (gtRead(0x8048, r, 4)) { int w = r[0] | r[1] << 8, h = r[2] | r[3] << 8; if (w >= 100 && h >= 100 && w <= 4096 && h <= 4096) { gtW = w; gtH = h; } }
       return true;
     }
+  }
   }
   gtAddr = 0;
   return false;
@@ -130,6 +134,7 @@ inline bool touch(int & x, int & y)
     down = n > 0;
     if (down) {
       int tx = (b[2] | b[3] << 8) * W / gtW, ty = (b[4] | b[5] << 8) * H / gtH;
+      tx = W - 1 - tx; ty = H - 1 - ty;               // this panel's GT911 reports both axes mirrored (Waveshare's BSP)
       lx = (tx - X0) / SCALE; ly = (ty - Y0) / SCALE;
       lx = lx < 0 ? 0 : lx > 127 ? 127 : lx; ly = ly < 0 ? 0 : ly > 63 ? 63 : ly;
     }
