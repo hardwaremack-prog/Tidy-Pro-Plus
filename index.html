@@ -63,6 +63,8 @@ ul.ok{padding-left:20px;margin:0}ul.ok li{margin-bottom:6px}
 .row .nm{font-weight:600;font-size:15px}.row .nm small{display:block;font-weight:400;color:var(--muted);font-size:13px;line-height:1.35;margin-top:1px}
 .row .sz{font-variant-numeric:tabular-nums;color:var(--muted);font-size:13px;white-space:nowrap;padding-top:2px}
 .row.off .nm{color:var(--muted)}
+.row.p4r{grid-template-columns:22px 1fr}.row.p4s{grid-template-columns:1fr auto;align-items:center}
+@media (max-width:560px){.row.p4s{grid-template-columns:1fr}}
 .sw{width:12px;height:12px;border-radius:3px;background:var(--c);margin-top:5px}
 :root{--c-tidy:#ffd84d;--c-shelf:#5fb3ff;--c-www:#9a8cff;--c-menu:#ff9f5a;--c-sys:#6d8299;--free:#4fd18b}
 .hatch{background:repeating-linear-gradient(45deg,#3a5675 0 3px,#203a57 3px 6px)!important}
@@ -169,12 +171,23 @@ details.classic{margin-top:14px}details.classic summary{cursor:pointer;color:var
 
     <div id="p4Pick" hidden>
       <h3 class="pk-h" style="margin-top:14px">Waveshare ESP32-P4-WIFI6-Touch-LCD-7B</h3>
-      <p>The 7&Prime; touch-screen board has its own ready-made images (a different chip, so the pick-what-you-install list above doesn't apply). Plug it into the USB-C port marked <b>UART</b>, click one, and choose its port. If no port shows up, hold <b>BOOT</b>, tap <b>RST</b>, let go of BOOT, then try again.</p>
-      <div class="grid" style="margin-top:12px">
-        <div class="card"><h3>Dual boot</h3><esp-web-install-button manifest="manifest-pro-p4-dual.json"><button slot="activate">Install dual boot (P4)</button></esp-web-install-button>
-          <p class="muted" style="margin-top:10px">TidyOS Pro + The Shelf. The boot menu comes up on the 7&Prime; screen: <b>tap one</b> (or wait 5 s for the last one used). About 14.7 MB to send, so give it a few minutes. 17.9 MB left for files, plus the microSD slot.</p></div>
-        <div class="card"><h3>TidyOS Pro only</h3><esp-web-install-button manifest="manifest-pro-p4-install.json"><button slot="activate">Install TidyOS Pro (P4)</button></esp-web-install-button>
-          <p class="muted" style="margin-top:10px">Every app on. About 4.3 MB to send.</p></div>
+      <p>The 7&Prime; touch-screen board has its own ready-made images (a different chip, so the pick-what-you-install list above doesn't apply). Plug it into the USB-C port marked <b>UART</b>, pick what to install, and click <b>Install</b>. Chrome or Edge on a computer.</p>
+      <div class="card" style="margin-top:12px">
+        <label class="row p4r"><input type="radio" name="p4what" value="dual" checked><span class="nm">Dual boot: TidyOS Pro + The Shelf<small>The boot menu comes up on the 7&Prime; screen: <b>tap one</b> (or wait 5 s for the last one used). 14.7 MB to send. 17.9 MB left for files, plus the microSD slot.</small></span></label>
+        <label class="row p4r"><input type="radio" name="p4what" value="tidy"><span class="nm">TidyOS Pro only<small>Every app on. 4.3 MB to send.</small></span></label>
+        <label class="row p4s"><span class="nm">Serial link speed<small>Auto connects fast and steps down if the board, its USB chip or the cable can't keep up.</small></span>
+          <select id="p4Baud" style="font:inherit;padding:8px 10px;border-radius:10px;background:var(--surface);color:inherit;border:1px solid var(--divider)">
+            <option value="auto" selected>Auto (fastest that works)</option>
+            <option value="921600">921,600 (fast)</option>
+            <option value="460800">460,800</option>
+            <option value="230400">230,400</option>
+            <option value="115200">115,200 (slow, most reliable)</option>
+          </select></label>
+        <label class="row p4r"><input type="checkbox" id="p4Erase"><span class="nm">Erase the whole board first<small>Wipes the files kept on the board (not the microSD card). Tick it the first time, or if it acts up after installing.</small></span></label>
+        <button class="btn big" id="p4Go">Install on the ESP32-P4</button>
+        <div class="fb-status" id="p4Status" hidden><div class="fb-bar"><div id="p4Fill"></div></div><div id="p4Msg"></div></div>
+        <details style="margin-top:10px"><summary class="muted">What it's doing (log)</summary><pre id="p4Log" class="con-out" style="height:200px"></pre></details>
+        <p class="muted" style="margin-top:10px">No port in the list, or it can't connect: hold <b>BOOT</b>, tap <b>RST</b>, let go of BOOT, then click Install again. Other installer (ESP Web Tools, always 115,200): <esp-web-install-button manifest="manifest-pro-p4-dual.json"><button slot="activate" class="btn alt sm">dual boot</button></esp-web-install-button> <esp-web-install-button manifest="manifest-pro-p4-install.json"><button slot="activate" class="btn alt sm">TidyOS Pro only</button></esp-web-install-button></p>
       </div>
       <p class="muted" style="margin-top:12px"><b>TidyOS Pro on it:</b> the desktop on the 7&Prime; 1024&times;600 screen (and in your browser) &middot; touch: tap = click, drag = drag, two fingers = right click &middot; USB keyboards and mice in the USB-A ports &middot; the speaker, with a <b>Speaker</b> app and 20 songs built in to test it &middot; microSD slot &middot; Wi-Fi 6 through its ESP32-C6.</p>
       <p class="muted"><b>The Shelf on it:</b> its usual screen pages, shown big on the 7&Prime; screen; a tap works like the PRG button. Web app, files, music and messages all work.</p>
@@ -1343,6 +1356,106 @@ $('fbErase').onclick = async () => {
 function confirmRestore(name, n) {
   return window.confirm(`Restore ${name} (${mb(n)})?\n\nThis replaces everything on the board's flash: firmware (TidyOS Pro, The Shelf, boot menu), Wi-Fi, settings and on-board files. The microSD card isn't touched.`);
 }
+</script>
+<script type="module">
+// ---- ESP32-P4 7" board installer: esptool-js 0.7.1 (it asks the chip for its ID, so P4 revision 3 chips connect),
+// with a serial link speed choice. "Auto" connects at 921,600 baud first and steps down to 460,800, 230,400 and
+// 115,200 if the board doesn't answer or the copy fails.
+import { ESPLoader, Transport } from 'https://unpkg.com/esptool-js@0.7.1/bundle.js';
+const $p = id => document.getElementById(id);
+const P4_SPEEDS = [921600, 460800, 230400, 115200];
+let p4Busy = false;
+const p4Log = (t, nl = true) => { const o = $p('p4Log'); o.textContent += t + (nl ? '\n' : ''); o.scrollTop = o.scrollHeight; };
+const p4Say = (t, pct) => { $p('p4Status').hidden = false; $p('p4Msg').innerHTML = t; if (pct !== undefined) $p('p4Fill').style.width = pct + '%'; };
+const term = { clean() {}, writeLine(d) { p4Log(d); }, write(d) { p4Log(d, false); } };
+class P4Fatal extends Error {}           // no point trying a slower speed (wrong chip, wrong chip revision)
+
+async function getBin(path) {
+  const r = await fetch(path, { cache: 'no-store' });
+  if (!r.ok) throw new P4Fatal(`Couldn't download ${path} (${r.status})`);
+  return new Uint8Array(await r.arrayBuffer());
+}
+
+async function flashAt(port, baud, files, erase) {
+  const transport = new Transport(port, false);
+  // the whole serial link runs at this speed, from the first hello (the chip's ROM matches the speed it's sent at)
+  const loader = new ESPLoader({ transport, baudrate: baud, romBaudrate: baud, terminal: term });
+  let stage = 'connect';
+  try {
+    p4Say(`Connecting at ${baud.toLocaleString()} baud&hellip;`, 0);
+    await loader.main();
+    const name = loader.chip.CHIP_NAME;
+    if (!name.startsWith('ESP32-P4')) throw new P4Fatal(`That board is an ${name}, not an ESP32-P4. Pick its own board in the list above.`);
+    const rev = await loader.chip.getChipRevision(loader);
+    p4Log(`ESP32-P4 chip revision v${Math.floor(rev / 100)}.${rev % 100}`);
+    if (rev < 300) throw new P4Fatal(`This ESP32-P4 is chip revision v${Math.floor(rev / 100)}.${rev % 100}. This firmware is built for revision v3 chips (the ones Waveshare ships on the 7" board now), so it wouldn't start on it.`);
+    stage = 'write';
+    if (erase.todo) {
+      p4Say('Erasing the whole board (up to a minute or two)&hellip;', 0);
+      await loader.eraseFlash();
+      erase.todo = false;
+    }
+    const total = files.reduce((n, f) => n + f.data.length, 0);
+    const t0 = Date.now();
+    await loader.writeFlash({
+      fileArray: files, flashMode: 'keep', flashFreq: 'keep', flashSize: 'keep', eraseAll: false, compress: true,
+      reportProgress: (i, written, size) => {
+        const before = files.slice(0, i).reduce((n, f) => n + f.data.length, 0);
+        const done = before + files[i].data.length * (size ? written / size : 0);
+        const pct = Math.min(100, done / total * 100);
+        p4Say(`Installing at ${baud.toLocaleString()} baud: ${pct.toFixed(0)}% <span class="muted">(${((Date.now() - t0) / 1000).toFixed(0)} s)</span>`, pct);
+      },
+    });
+    stage = 'reset';
+    await loader.after('hard_reset');
+  } catch (e) {
+    e.p4stage = stage;
+    throw e;
+  } finally {
+    try { await transport.disconnect(); } catch (_) {}
+  }
+}
+
+$p('p4Go').onclick = async () => {
+  if (p4Busy) return;
+  if (!('serial' in navigator)) { p4Say('This needs <b>Chrome</b> or <b>Edge</b> on a computer (phones and Safari can\'t reach USB serial ports).'); return; }
+  let port;
+  try { port = await navigator.serial.requestPort(); } catch (_) { return; }      // (closed the port list)
+  p4Busy = true; $p('p4Go').disabled = true; $p('p4Log').textContent = '';
+  const dual = document.querySelector('input[name=p4what]:checked').value === 'dual';
+  const pick = $p('p4Baud').value;
+  const speeds = pick === 'auto' ? P4_SPEEDS : [Number(pick)];
+  const erase = { todo: $p('p4Erase').checked };
+  try {
+    p4Say('Downloading the firmware&hellip;', 0);
+    const [boot, main] = await Promise.all([getBin('firmware/pro-p4-boot.bin'), getBin(dual ? 'firmware/pro-p4-dual-main.bin' : 'firmware/pro-p4-main.bin')]);
+    const files = [{ data: boot, address: 0x0 }, { data: main, address: 0xE000 }];
+    let last;
+    for (let k = 0; k < speeds.length; k++) {
+      const baud = speeds[k];
+      p4Log(`\n=== trying ${baud} baud ===`);
+      try {
+        await flashAt(port, baud, files, erase);
+        p4Say(`<b>Done</b> at ${baud.toLocaleString()} baud. The board is restarting${dual ? ': the boot menu comes up on its screen, tap TidyOS Pro or The Shelf' : ' into TidyOS Pro'}.`, 100);
+        return;
+      } catch (e) {
+        last = e;
+        console.error(e);
+        p4Log(`Failed at ${baud} baud (${e.p4stage || ''}): ${e.message || e}`);
+        if (e instanceof P4Fatal) break;
+        if (k + 1 < speeds.length) { p4Say(`That didn't work at ${baud.toLocaleString()} baud; trying ${speeds[k + 1].toLocaleString()}&hellip;`, 0); await new Promise(r => setTimeout(r, 800)); }
+      }
+    }
+    const hint = last instanceof P4Fatal ? '' : last && last.p4stage === 'connect'
+      ? ' It never answered: hold <b>BOOT</b>, tap <b>RST</b>, let go of BOOT, then click Install again. Check it\'s the USB-C port marked <b>UART</b>, and try another USB cable (some only charge).'
+      : ' It connected but the copy kept failing: try another USB cable or port, or pick <b>115,200</b> under Speed.';
+    p4Say(`<b>Install didn't finish.</b> ${last ? (last.message || last) : ''}${hint} <span class="muted">(The log below says what happened.)</span>`);
+  } catch (e) {
+    p4Say(`<b>Install didn't start.</b> ${e.message || e}`);
+  } finally {
+    p4Busy = false; $p('p4Go').disabled = false;
+  }
+};
 </script>
 </body>
 </html>
