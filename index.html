@@ -149,7 +149,7 @@ details.classic{margin-top:14px}details.classic summary{cursor:pointer;color:var
   <div class="warn" id="v3Note" hidden><b>Heltec V3:</b> 8 MB of flash and no PSRAM, so it gets <b>TidyOS Pro only</b> (no Shelf) with about <b>4.4 MB</b> for your files. No GPS header and no front-end amplifier on the V3: the 900 MHz tools read the SX1262 directly. The microSD card goes on the in-line pins (CS 42, MOSI 41, CLK 40, MISO 39) or CS 4, MISO 6, CLK 47, MOSI 48.</div>
   <div class="warn" id="mmcNote" hidden><b>Heltec V4 MMC:</b> a V4 with a <b>4-bit SD/MMC card reader</b> (3.3V GND D0 CMD CLK D3 D2 D1 CD), about three times as fast as the SPI wiring: CLK <b>40</b>, CMD <b>41</b>, D0 <b>42</b>, D1 <b>4</b>, D2 <b>38</b>, D3 <b>39</b>. It gets The Shelf's <b>V4 MMC build</b> (fast network, Big Transfer) next to TidyOS Pro, which finds the card on those pins too. Those pins are the GPS header's, so <b>no GPS</b> on this board.</div>
   <div class="warn" id="xiaoNote" hidden><b>Seeed XIAO ESP32S3 + Wio-SX1262:</b> 8 MB of flash (and 8 MB of PSRAM), so it gets <b>TidyOS Pro only</b> (no Shelf) with about <b>3.9 MB</b> for your files. It adds a <b>VGA monitor</b> (8 colours, 640&times;480) and <b>Bluetooth LE keyboard and mouse</b>, next to the browser desktop. No battery reading, GPS header or front-end amplifier. Wiring is in step 3.</div>
-  <div class="warn">With both systems on the board, it shows a <b>5-second boot menu</b> after every restart: a short press of PRG switches between them, holding PRG starts the one shown now, and if you do nothing it starts the one you used last (it is already picked). With only one, it starts that one straight away.</div>
+  <div class="warn">With both systems on the board, it shows a <b>5-second boot menu</b> after every restart: a short press of PRG switches between them, holding PRG starts the one shown now, and if you do nothing it starts the one you used last (it is already picked). With only one, it starts that one straight away. (ESP32-P4 7&Prime; board: the menu is on its screen; tap one.)</div>
   <div class="card pick">
     <div class="pk-top">
       <div class="seg" role="radiogroup" aria-label="Board">
@@ -158,12 +158,27 @@ details.classic{margin-top:14px}details.classic summary{cursor:pointer;color:var
         <label><input type="radio" name="board" value="v4-mmc"> V4 MMC (4-bit SD)</label>
         <label><input type="radio" name="board" value="v3"> Heltec V3</label>
         <label><input type="radio" name="board" value="xiao"> XIAO ESP32S3</label>
+        <label><input type="radio" name="board" value="p4"> ESP32-P4 7&Prime; touch</label>
       </div>
       <div class="presets">Quick picks:
         <button class="chip" data-preset="dual">Dual boot</button>
         <button class="chip" data-preset="tidy">TidyOS Pro only</button>
         <button class="chip" data-preset="shelf">The Shelf only</button>
       </div>
+    </div>
+
+    <div id="p4Pick" hidden>
+      <h3 class="pk-h" style="margin-top:14px">Waveshare ESP32-P4-WIFI6-Touch-LCD-7B</h3>
+      <p>The 7&Prime; touch-screen board has its own ready-made images (a different chip, so the pick-what-you-install list above doesn't apply). Plug it into the USB-C port marked <b>UART</b>, click one, and choose its port. If no port shows up, hold <b>BOOT</b>, tap <b>RST</b>, let go of BOOT, then try again.</p>
+      <div class="grid" style="margin-top:12px">
+        <div class="card"><h3>Dual boot</h3><esp-web-install-button manifest="manifest-pro-p4-dual.json"><button slot="activate">Install dual boot (P4)</button></esp-web-install-button>
+          <p class="muted" style="margin-top:10px">TidyOS Pro + The Shelf. The boot menu comes up on the 7&Prime; screen: <b>tap one</b> (or wait 5 s for the last one used). About 14.7 MB to send, so give it a few minutes. 17.9 MB left for files, plus the microSD slot.</p></div>
+        <div class="card"><h3>TidyOS Pro only</h3><esp-web-install-button manifest="manifest-pro-p4-install.json"><button slot="activate">Install TidyOS Pro (P4)</button></esp-web-install-button>
+          <p class="muted" style="margin-top:10px">Every app on. About 4.3 MB to send.</p></div>
+      </div>
+      <p class="muted" style="margin-top:12px"><b>TidyOS Pro on it:</b> the desktop on the 7&Prime; 1024&times;600 screen (and in your browser) &middot; touch: tap = click, drag = drag, two fingers = right click &middot; USB keyboards and mice in the USB-A ports &middot; the speaker, with a <b>Speaker</b> app and 20 songs built in to test it &middot; microSD slot &middot; Wi-Fi 6 through its ESP32-C6.</p>
+      <p class="muted"><b>The Shelf on it:</b> its usual screen pages, shown big on the 7&Prime; screen; a tap works like the PRG button. Web app, files, music and messages all work.</p>
+      <p class="muted">No 900 MHz radio, GPS or Bluetooth on this board, so the field tools and the LoRa mesh are left out.</p>
     </div>
 
     <div class="pk-cols">
@@ -223,22 +238,13 @@ details.classic{margin-top:14px}details.classic summary{cursor:pointer;color:var
       <div class="card"><h3>Heltec V4 &middot; TidyOS Pro only</h3><esp-web-install-button manifest="manifest-pro-v4.json"><button slot="activate">Install TidyOS Pro</button></esp-web-install-button><small>About 3.3 MB.</small></div>
       <div class="card"><h3>Heltec V3 &middot; TidyOS Pro</h3><esp-web-install-button manifest="manifest-pro-v3-install.json"><button slot="activate">Install on a V3</button></esp-web-install-button><p class="muted" style="margin-top:10px">8 MB board: TidyOS Pro only, about 4.4 MB for files.</p></div>
       <div class="card"><h3>XIAO ESP32S3 &middot; TidyOS Pro + VGA</h3><esp-web-install-button manifest="manifest-pro-xiao-install.json"><button slot="activate">Install on a XIAO</button></esp-web-install-button><p class="muted" style="margin-top:10px">Seeed XIAO ESP32S3 + Wio-SX1262 kit: TidyOS Pro with a VGA monitor, about 3.9 MB for files.</p></div>
+      <div class="card"><h3>ESP32-P4 7&Prime; touch</h3><esp-web-install-button manifest="manifest-pro-p4-dual.json"><button slot="activate">Install dual boot (P4)</button></esp-web-install-button>
+        <p style="margin-top:10px"><esp-web-install-button manifest="manifest-pro-p4-install.json"><button slot="activate" class="btn alt">TidyOS Pro only (P4)</button></esp-web-install-button></p></div>
       <div class="card"><h3>Heltec V4 MMC &middot; dual boot</h3><esp-web-install-button manifest="manifest-pro-v4-mmc-dual.json"><button slot="activate">Install dual boot (V4 MMC)</button></esp-web-install-button><small>A V4 with a 4-bit SD/MMC card reader: The Shelf's V4 MMC build + TidyOS Pro.</small></div>
       <div class="card"><h3>Heltec V4-R8</h3><esp-web-install-button manifest="manifest-pro-v4-r8-dual.json"><button slot="activate">Install dual boot (R8)</button></esp-web-install-button>
         <p style="margin-top:10px"><esp-web-install-button manifest="manifest-pro-v4-r8.json"><button slot="activate" class="btn alt">TidyOS Pro only (R8)</button></esp-web-install-button></p></div>
     </div>
   </details>
-
-  <h3 id="p4">Waveshare ESP32-P4-WIFI6-Touch-LCD-7B (7-inch touch screen)</h3>
-  <div class="grid">
-    <div class="card"><h3>ESP32-P4 7&Prime; touch &middot; dual boot</h3><esp-web-install-button manifest="manifest-pro-p4-dual.json"><button slot="activate">Install dual boot (P4)</button></esp-web-install-button>
-      <p style="margin-top:10px"><esp-web-install-button manifest="manifest-pro-p4-install.json"><button slot="activate" class="btn alt">TidyOS Pro only (P4)</button></esp-web-install-button></p>
-      <p class="muted" style="margin-top:10px">TidyOS Pro + The Shelf: the boot menu comes up on the 7&Prime; screen, <b>tap one</b> (or wait 5 s for the last one used). About 14.7 MB to send, so give it a few minutes. 17.9 MB of the board's flash is left for files, plus the microSD slot.</p></div>
-    <div class="card"><h3>What works on it</h3>
-      <p class="muted">7&Prime; 1024&times;600 screen (the 640&times;480 desktop, scaled to fill its height) &middot; 5-point touch: tap = click, drag = drag, two fingers = right click &middot; USB keyboards and mice in the two USB-A ports &middot; the speaker, with a <b>Speaker</b> app and 20 songs built in to test it &middot; microSD slot &middot; Wi-Fi 6 through its ESP32-C6.</p>
-      <p class="muted"><b>The Shelf</b> on it: its usual screen pages, shown big on the 7&Prime; screen; a tap works like the PRG button. Wi-Fi, the web app, files and messages all work; no LoRa mesh or ESP-NOW Coms (no radio for them).</p>
-      <p class="muted">No 900 MHz radio, GPS or Bluetooth on this one, so the field tools are left out. Plug it in with the USB-C port marked UART. If the install button can't find it, hold <b>BOOT</b>, tap <b>RST</b>, let go of BOOT, then try again.</p></div>
-  </div>
 
   <h2 id="shrink">Make room: shrink your music and photos</h2>
   <p>The board keeps about 7.3 MB of your files (12.4 MB with TidyOS Pro on its own and <b>Give The Shelf's space to my files</b> ticked above). Shrunk, that's room for a lot more. Music becomes <b>Opus</b>, a modern
@@ -776,7 +782,17 @@ function plan() {
   return { P, st, writes, programs, kept, spare, empty, files, system, free, fill, fsUse, tidyThere, shelfThere };
 }
 
+// ESP32-P4 7" board: its own install buttons in place of the picker
+function p4Mode() {
+  const p4 = board() === 'p4';
+  $('p4Pick').hidden = !p4;
+  // (the page's own styles set display on these, which beats the hidden attribute: switch display itself)
+  for (const el of document.querySelectorAll('.card.pick > :not(.pk-top):not(#p4Pick), .pick .presets')) el.style.display = p4 ? 'none' : '';
+  if (p4) for (const id of ['v3Note', 'xiaoNote', 'mmcNote']) $(id).hidden = true;
+  return p4;
+}
 function draw() {
+  if (p4Mode()) return;
   if (!PARTS) return;
   useBoard();
   const v3 = isV3();
