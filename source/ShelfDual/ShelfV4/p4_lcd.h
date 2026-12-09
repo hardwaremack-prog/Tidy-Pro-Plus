@@ -9,6 +9,7 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <U8g2lib.h>
+#include <Preferences.h>
 #include <string.h>
 #include "esp_cache.h"
 #include "esp_ldo_regulator.h"
@@ -26,6 +27,29 @@ static bool lastValid = false, blAttached = false;
 static int blPct = 100;
 static uint8_t gtAddr = 0;
 static int gtW = W, gtH = H;
+// TidyOS Pro's touch setup (3 taps) saves how the touch screen lines up with the panel; use the same
+struct Cal { bool ok = false, swap = false; int x0 = 0, x1 = 1, y0 = 0, y1 = 1; };
+static Cal cal;
+static const int CX0 = 120, CX1 = W - 120, CY0 = 110, CY1 = H - 110;   // (its target positions)
+inline void calLoad()
+{
+  Preferences p;
+  if (!p.begin("p4board", true)) return;
+  if (p.getInt("tcal", 0) == 1) {
+    cal.swap = p.getInt("tsw", 0); cal.x0 = p.getInt("tx0", 0); cal.x1 = p.getInt("tx1", 1);
+    cal.y0 = p.getInt("ty0", 0); cal.y1 = p.getInt("ty1", 1);
+    cal.ok = cal.x1 != cal.x0 && cal.y1 != cal.y0;
+  }
+  p.end();
+}
+inline void mapRaw(int rx, int ry, int & px, int & py)
+{
+  if (cal.ok) {
+    int a = cal.swap ? ry : rx, b = cal.swap ? rx : ry;
+    px = CX0 + (a - cal.x0) * (CX1 - CX0) / (cal.x1 - cal.x0);
+    py = CY0 + (b - cal.y0) * (CY1 - CY0) / (cal.y1 - cal.y0);
+  } else { px = W - 1 - rx * W / gtW; py = ry * H / gtH; }   // not set up yet: the panel's usual way round
+}
 
 inline void backlight(int pct)
 {
@@ -112,6 +136,7 @@ inline bool touchBegin()
     gtAddr = a;
     uint8_t id[4], r[4];
     if (gtRead(0x8140, id, 4) && id[0] >= '0' && id[0] <= '9') {
+      calLoad();
       if (gtRead(0x8048, r, 4)) { int w = r[0] | r[1] << 8, h = r[2] | r[3] << 8; if (w >= 100 && h >= 100 && w <= 4096 && h <= 4096) { gtW = w; gtH = h; } }
       return true;
     }
@@ -133,8 +158,8 @@ inline bool touch(int & x, int & y)
     Wire.beginTransmission(gtAddr); Wire.write(0x81); Wire.write(0x4E); Wire.write(0); Wire.endTransmission();
     down = n > 0;
     if (down) {
-      int tx = (b[2] | b[3] << 8) * W / gtW, ty = (b[4] | b[5] << 8) * H / gtH;
-      tx = W - 1 - tx;                                // this panel's GT911 reports left-right mirrored (up-down is right)
+      int tx, ty;
+      mapRaw(b[2] | b[3] << 8, b[4] | b[5] << 8, tx, ty);
       lx = (tx - X0) / SCALE; ly = (ty - Y0) / SCALE;
       lx = lx < 0 ? 0 : lx > 127 ? 127 : lx; ly = ly < 0 ? 0 : ly > 63 ? 63 : ly;
     }

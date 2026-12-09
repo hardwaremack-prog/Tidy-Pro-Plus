@@ -633,6 +633,11 @@ static const char * const ART_SPEAKER[16] = {
   "#ggwww#...a..a..", "#ggwww#...a..a..", "#ggwww#...a.a...", "####ww#..a..a...", "....#w#....a....", ".....##...a.....",
   "......#.........", "................", "................", "................" };
 void openSpeaker();     // apps.cpp: the ESP32-P4 board's speaker and its built-in songs
+static const char * const ART_TOUCH[16] = {
+  "................", ".......#........", ".....#####......", "....#.....#.....", "...#...#...#....", "...#..###..#....",
+  "..####.#.####...", "...#..###..#....", "...#...#...#....", "....#.....#.....", ".....#####......", ".......#........",
+  "................", "................", "................", "................" };
+static void openTouchSetup() { p4TouchCalibrate(); }
 #endif
 
 static const char * const ART_SHOT[16] = {
@@ -799,7 +804,7 @@ static int appNeedKB(const char * label)
 {
   static const struct { const char * n; int kb; } T_[] = {
     { "Task Manager", 18 }, { "Files", 14 }, { "Neat", 22 }, { "Tidy", 20 }, { "Doodle", 18 }, { "Browser", 30 },
-    { "Rugged", 18 }, { "Pictures", 24 }, { "Music", 14 }, { "Nic Sweep", 12 }, { "Screenshot", 6 }, { "Clock", 10 }, { "Latch", 24 }, { "HTML Games", 8 }, { "HTML Programs", 8 }, { "Git-Store", 12 }, { "Settings", 16 }, { "Messages", 16 }, { "Ping", 14 }, { "Games", 6 }, { "Steady", 14 }, { "RF Sweep", 16 }, { "Meter Traffic", 14 }, { "Site Survey", 16 }, { "RF Exposure", 10 }, { "Band Watch", 22 }, { "Test Signal", 8 }, { "GPS", 10 }, { "Clone", 10 }, { "Wi-Fi Scan", 10 }, { "The Shelf", 1 }, { "Speaker", 6 },
+    { "Rugged", 18 }, { "Pictures", 24 }, { "Music", 14 }, { "Nic Sweep", 12 }, { "Screenshot", 6 }, { "Clock", 10 }, { "Latch", 24 }, { "HTML Games", 8 }, { "HTML Programs", 8 }, { "Git-Store", 12 }, { "Settings", 16 }, { "Messages", 16 }, { "Ping", 14 }, { "Games", 6 }, { "Steady", 14 }, { "RF Sweep", 16 }, { "Meter Traffic", 14 }, { "Site Survey", 16 }, { "RF Exposure", 10 }, { "Band Watch", 22 }, { "Test Signal", 8 }, { "GPS", 10 }, { "Clone", 10 }, { "Wi-Fi Scan", 10 }, { "The Shelf", 1 }, { "Speaker", 6 }, { "Touch Setup", 2 },
   };
   for (auto & e : T_) if (!strcmp(e.n, label)) return e.kb;
   return 10;
@@ -830,6 +835,7 @@ static const DeskIcon ALL_ICONS[] = {
 #endif
 #ifdef TIDYOS_P4
   { "Speaker",    ART_SPEAKER, nullptr, openSpeaker, 34 },
+  { "Touch Setup", ART_TOUCH, nullptr, openTouchSetup, 35 },
 #endif
   { "Clone",      ART_CLONE, nullptr, openClone, 5 },
   { "Wi-Fi Scan", nullptr,   "WiFi",  openWifiScan, 6 },

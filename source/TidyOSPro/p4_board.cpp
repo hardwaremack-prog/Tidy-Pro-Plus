@@ -44,6 +44,7 @@ static uint16_t s_pal565[8];
 static volatile uint32_t s_palGen = 1;
 static int s_blPct = 100;
 static TaskHandle_t s_scrTask = nullptr;
+static volatile bool s_calActive = false;      // the touch setup is using the panel (the desktop copy waits)
 
 struct InitCmd { uint8_t cmd; uint8_t data[1]; uint8_t len; uint16_t delayMs; };
 static const InitCmd EK79007_INIT[] = {
@@ -154,7 +155,7 @@ static void screenTask(void *)
   int lastMx = -100, lastMy = -100, lastMode = 0;
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(33));
-    if (!s_scrOn || !s_palSet) continue;
+    if (!s_scrOn || !s_palSet || s_calActive) continue;
     const int mode = s_mode, mx = s_mouseX, my = s_mouseY;
     const int bytes = mode == 8 ? SCREEN_W * 3 / 8 : mode == 4 ? SCREEN_W / 4 : SCREEN_W / 8;
     const bool all = seenPal != s_palGen || mode != lastMode;
@@ -227,12 +228,151 @@ static void gtWrite(uint16_t reg, uint8_t v)
   Wire.endTransmission();
 }
 
+// ---- touch setup (calibration): which way each axis runs, and the scale, from three taps on targets.
+// Saved in NVS ("p4board": tcal, tsw, tx0, tx1, ty0, ty1); the boot menu and The Shelf read the same keys.
+static const int CX0 = 120, CX1 = LCD_W - 120, CY0 = 110, CY1 = LCD_H - 110;   // where the targets sit
+struct TouchCal { bool ok = false, swap = false; int x0 = 0, x1 = 1, y0 = 0, y1 = 1; };
+static TouchCal s_cal;
+static volatile bool s_calRequest = false;
+
+static void calLoad()
+{
+  if (prefInt("tcal", 0) != 1) { s_cal.ok = false; return; }
+  s_cal.swap = prefInt("tsw", 0); s_cal.x0 = prefInt("tx0", 0); s_cal.x1 = prefInt("tx1", 1);
+  s_cal.y0 = prefInt("ty0", 0); s_cal.y1 = prefInt("ty1", 1);
+  s_cal.ok = s_cal.x1 != s_cal.x0 && s_cal.y1 != s_cal.y0;
+}
+
+// GT911 raw point -> panel pixel (0..1023, 0..599)
+static void touchMap(int rx, int ry, int & px, int & py)
+{
+  if (s_cal.ok) {
+    int a = s_cal.swap ? ry : rx, b = s_cal.swap ? rx : ry;
+    px = CX0 + (a - s_cal.x0) * (CX1 - CX0) / (s_cal.x1 - s_cal.x0);
+    py = CY0 + (b - s_cal.y0) * (CY1 - CY0) / (s_cal.y1 - s_cal.y0);
+  } else {                                                // not set up yet: the panel's usual way round
+    px = LCD_W - 1 - rx * LCD_W / s_gtW;
+    py = ry * LCD_H / s_gtH;
+  }
+  px = px < 0 ? 0 : px >= LCD_W ? LCD_W - 1 : px;
+  py = py < 0 ? 0 : py >= LCD_H ? LCD_H - 1 : py;
+}
+
+// ---- drawing straight onto the panel (only while the setup runs)
+static void fbRect(int x, int y, int w, int h, uint16_t c)
+{
+  for (int j = y < 0 ? 0 : y; j < y + h && j < LCD_H; ++j)
+    for (int i = x < 0 ? 0 : x; i < x + w && i < LCD_W; ++i) s_fb[(size_t)j * LCD_W + i] = c;
+}
+static void fbText(int x, int y, const char * t, int sc, uint16_t c)
+{
+  const uint8_t * f = fabgl::FONT_8x14.data;
+  for (; *t; ++t, x += 8 * sc)
+    for (int r = 0; r < 14; ++r) {
+      uint8_t bits = f[(uint8_t)*t * 14 + r];
+      for (int b = 0; b < 8; ++b) if (bits & (0x80 >> b)) fbRect(x + b * sc, y + r * sc, sc, sc, c);
+    }
+}
+static void fbTextC(int y, const char * t, int sc, uint16_t c) { fbText((LCD_W - (int)strlen(t) * 8 * sc) / 2, y, t, sc, c); }
+static void fbTarget(int cx, int cy, uint16_t c)
+{
+  for (int r = 26; r >= 4; r -= 11) {                     // rings
+    for (int a = 0; a < 360; a += 2) {
+      float t = a * (float)M_PI / 180;
+      fbRect(cx + (int)(r * cosf(t)) - 1, cy + (int)(r * sinf(t)) - 1, 3, 3, c);
+    }
+  }
+  fbRect(cx - 40, cy - 1, 81, 3, c); fbRect(cx - 1, cy - 40, 3, 81, c);
+}
+static void fbShow() { esp_cache_msync(s_fb, LCD_W * LCD_H * 2, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED); }
+
+// one raw read: true while a finger is down, with its raw position
+static bool touchRaw(int & rx, int & ry, int & n)
+{
+  uint8_t b[6];
+  n = -1;
+  if (!gtRead(0x814E, b, sizeof(b)) || !(b[0] & 0x80)) return false;
+  n = b[0] & 0x0F;
+  gtWrite(0x814E, 0);
+  if (n > 0) { rx = b[2] | b[3] << 8; ry = b[4] | b[5] << 8; }
+  return n > 0;
+}
+
+// waits for a tap (down then up) and returns its average raw position; false after timeoutMs with no tap
+static bool waitTap(int & rx, int & ry, uint32_t timeoutMs)
+{
+  uint32_t t0 = millis();
+  long sx = 0, sy = 0; int cnt = 0; bool down = false;
+  for (;;) {
+    vTaskDelay(pdMS_TO_TICKS(15));
+    int x, y, n;
+    bool d = touchRaw(x, y, n);
+    if (n < 0) { if (!down && millis() - t0 > timeoutMs) return false; continue; }   // no new report
+    if (d) { down = true; if (cnt < 40) { sx += x; sy += y; ++cnt; } }
+    else if (down) { if (cnt) { rx = sx / cnt; ry = sy / cnt; return true; } down = false; }
+  }
+}
+
+static void touchCalibrate(bool firstTime)
+{
+  s_calActive = true;
+  vTaskDelay(pdMS_TO_TICKS(60));                          // (let the desktop copy finish its pass)
+  const uint16_t BG = 0x0861, FG = 0xFFFF, HI = 0xFEA0, DIM = 0x8C71;
+  for (int tries = 0; tries < 3; ++tries) {
+    fbRect(0, 0, LCD_W, LCD_H, BG);
+    fbTextC(200, "Touch setup", 4, FG);
+    fbTextC(270, "Tap the middle of each target as it appears", 2, DIM);
+    if (tries) fbTextC(310, "That didn't line up - once more", 2, HI);
+    fbShow();
+    const int tx[3] = { CX0, CX1, CX0 }, ty[3] = { CY0, CY0, CY1 };
+    int rx[3], ry[3];
+    bool ok = true;
+    for (int i = 0; i < 3 && ok; ++i) {
+      fbTarget(tx[i], ty[i], HI); fbShow();
+      ok = waitTap(rx[i], ry[i], firstTime && i == 0 ? 30000 : 60000);
+      fbTarget(tx[i], ty[i], BG); fbRect(tx[i] - 8, ty[i] - 8, 17, 17, DIM); fbShow();
+      Serial.printf("[Touch] target %d (%d,%d): raw %d,%d\n", i + 1, tx[i], ty[i], ok ? rx[i] : -1, ok ? ry[i] : -1);
+    }
+    if (!ok) break;                                        // nobody tapping: keep the old setting
+    // moving right on the panel changed raw y more than raw x: the axes are swapped
+    int dx1 = rx[1] - rx[0], dy1 = ry[1] - ry[0];
+    bool sw = abs(dy1) > abs(dx1);
+    TouchCal c;
+    c.swap = sw;
+    c.x0 = sw ? ry[0] : rx[0]; c.x1 = sw ? ry[1] : rx[1];
+    c.y0 = sw ? rx[0] : ry[0]; c.y1 = sw ? rx[2] : ry[2];
+    if (abs(c.x1 - c.x0) < 100 || abs(c.y1 - c.y0) < 60) continue;   // taps too close together: again
+    c.ok = true;
+    s_cal = c;
+    prefPut("tcal", 1); prefPut("tsw", c.swap); prefPut("tx0", c.x0); prefPut("tx1", c.x1); prefPut("ty0", c.y0); prefPut("ty1", c.y1);
+    Serial.printf("[Touch] set up: %s, x %d..%d, y %d..%d\n", c.swap ? "axes swapped" : "axes straight", c.x0, c.x1, c.y0, c.y1);
+    fbRect(0, 0, LCD_W, LCD_H, BG);
+    fbTextC(250, "Touch is set up", 4, FG);
+    fbShow();
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    break;
+  }
+  if (firstTime && !s_cal.ok) prefPut("tcal", 2);         // (skipped: don't ask again at every start; the icon still can)
+  fbRect(0, 0, LCD_W, LCD_H, 0); fbShow();
+  s_palGen = s_palGen + 1;                                // the desktop copy redraws everything
+  s_calActive = false;
+}
+
+void p4TouchCalibrate() { s_calRequest = true; }
+
 static void touchTask(void *)
 {
   uint8_t lastBtn = 0;
   int lastX = -1, lastY = -1;
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(15));
+    if (s_calRequest && s_scrOk && s_scrOn && s_palSet) {
+      bool first = prefInt("tcal", 0) == 0;
+      s_calRequest = false;
+      touchCalibrate(first);
+      lastBtn = 0; lastX = lastY = -1;
+      continue;
+    }
     uint8_t b[1 + 16];
     if (!gtRead(0x814E, b, sizeof(b))) continue;
     if (!(b[0] & 0x80)) continue;                         // nothing new
@@ -241,9 +381,8 @@ static void touchTask(void *)
     uint8_t btn = n == 0 ? 0 : n >= 2 ? 2 : 1;            // two fingers: right button
     int x = lastX, y = lastY;
     if (n > 0) {
-      int tx = b[2] | b[3] << 8, ty = b[4] | b[5] << 8;   // first point (after its track id)
-      tx = tx * LCD_W / s_gtW; ty = ty * LCD_H / s_gtH;
-      tx = LCD_W - 1 - tx;                                 // this panel's GT911 reports left-right mirrored (up-down is right)
+      int tx, ty;
+      touchMap(b[2] | b[3] << 8, b[4] | b[5] << 8, tx, ty);   // first point (after its track id)
       x = (tx - OUT_X) * SCREEN_W / OUT_W;
       y = ty * SCREEN_H / OUT_H;
       x = x < 0 ? 0 : x >= SCREEN_W ? SCREEN_W - 1 : x;
@@ -275,6 +414,8 @@ static bool touchBegin()
         if (w >= 100 && w <= 4096 && h >= 100 && h <= 4096) { s_gtW = w; s_gtH = h; }
       }
       Serial.printf("[Touch] GT%c%c%c%c at 0x%02X, %dx%d\n", id[0], id[1], id[2], id[3] ? id[3] : ' ', a, s_gtW, s_gtH);
+      calLoad();
+      if (prefInt("tcal", 0) == 0) s_calRequest = true;   // first start: the touch setup comes up on the screen
       xTaskCreatePinnedToCore(touchTask, "touch", 4096, nullptr, 3, nullptr, 0);
       return true;
     }

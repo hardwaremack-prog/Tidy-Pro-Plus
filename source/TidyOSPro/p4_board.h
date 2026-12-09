@@ -24,6 +24,7 @@ int  p4BacklightPct();
 
 // input
 bool p4TouchOk();
+void p4TouchCalibrate();             // the 3-target touch setup on the screen (runs by itself the first time)
 int  p4UsbKeyboards();
 int  p4UsbMice();
 
