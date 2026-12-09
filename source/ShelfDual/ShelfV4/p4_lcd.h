@@ -134,7 +134,7 @@ inline bool touch(int & x, int & y)
     down = n > 0;
     if (down) {
       int tx = (b[2] | b[3] << 8) * W / gtW, ty = (b[4] | b[5] << 8) * H / gtH;
-      tx = W - 1 - tx; ty = H - 1 - ty;               // this panel's GT911 reports both axes mirrored (Waveshare's BSP)
+      tx = W - 1 - tx;                                // this panel's GT911 reports left-right mirrored (up-down is right)
       lx = (tx - X0) / SCALE; ly = (ty - Y0) / SCALE;
       lx = lx < 0 ? 0 : lx > 127 ? 127 : lx; ly = ly < 0 ? 0 : ly > 63 ? 63 : ly;
     }

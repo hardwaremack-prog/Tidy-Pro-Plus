@@ -243,7 +243,7 @@ static void touchTask(void *)
     if (n > 0) {
       int tx = b[2] | b[3] << 8, ty = b[4] | b[5] << 8;   // first point (after its track id)
       tx = tx * LCD_W / s_gtW; ty = ty * LCD_H / s_gtH;
-      tx = LCD_W - 1 - tx; ty = LCD_H - 1 - ty;           // this panel's GT911 reports both axes mirrored (Waveshare's BSP: mirror_x, mirror_y)
+      tx = LCD_W - 1 - tx;                                 // this panel's GT911 reports left-right mirrored (up-down is right)
       x = (tx - OUT_X) * SCREEN_W / OUT_W;
       y = ty * SCREEN_H / OUT_H;
       x = x < 0 ? 0 : x >= SCREEN_W ? SCREEN_W - 1 : x;
