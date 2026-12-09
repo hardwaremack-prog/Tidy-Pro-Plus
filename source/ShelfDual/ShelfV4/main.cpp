@@ -61,7 +61,12 @@ SPIClass sdSPI(FSPI);              // XIAO: the LoRa radio uses this bus too (co
 #else
 static SPIClass sdSPI(FSPI);
 #endif
+#if defined(SHELF_P4)
+#include "p4_lcd.h"                                // the 7" panel shows this 128x64 picture 7x bigger
+static U8G2_P4 oled;
+#else
 static U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(U8G2_R0, OLED_RST, OLED_SCL, OLED_SDA);
+#endif
 static bool oledOK = false, screenOn = true;
 static bool scrAutoSleep = true;                    // sleeps after 5 minutes; false: stays on, cycling clock and info pages
 static int tzMin = 0;
@@ -129,6 +134,13 @@ static bool tryVext(int pin, int level) {
 }
 
 static void powerOLED() {
+#if defined(SHELF_P4)
+  oledOK = p4lcd::begin();          // the 7" panel (MIPI-DSI) and its touch screen
+  p4lcd::touchBegin();
+  Serial.printf("[shelf] 7-inch screen %s\n", oledOK ? "on" : "didn't start");
+  if (oledOK) oled.begin();
+  return;
+#endif
 #if defined(SHELF_XIAO)
   oledOK = probeOLED();             // a screen is optional here: no screen, no drawing
   if (!oledOK) return;
@@ -184,8 +196,8 @@ static void powerOLED() {
 // is held high. The R8 build doesn't touch GPIO37 (its PSRAM) and just reads GPIO1.
 static float battV = -1;
 static void readBattery() {
-#if defined(SHELF_ESP32) || defined(SHELF_XIAO)
-  return;                           // no battery divider on a pin (dev board / XIAO)
+#if defined(SHELF_ESP32) || defined(SHELF_XIAO) || defined(SHELF_P4)
+  return;                           // no battery divider on a pin (dev board / XIAO / P4 board)
 #endif
   uint32_t mv = 0;
 #if defined(SHELF_V3)
@@ -341,7 +353,9 @@ static void drawStatusPage() {
     return;
   }
   oled.setFont(u8g2_font_4x6_tf);
-#if defined(SHELF_ESP32)
+#if defined(SHELF_P4)
+  const char* keys = "RST restart \xC2\xB7 tap 1x hold 2x next";
+#elif defined(SHELF_ESP32)
   const char* keys = "EN restart \xC2\xB7 BOOT 1x hold 2x next";
 #else
   const char* keys = "RST restart \xC2\xB7 PRG 1x hold 2x next";
@@ -509,7 +523,9 @@ static void wifiScanTick() {
 // Almost everything off (Wi-Fi, LoRa and 2.4 GHz Coms, screen, LED) until the BOOT/PRG button is
 // pressed, or a set time passes. Waking up is a normal start. (On a dev board the USB chip and the
 // red power LED stay powered, so it never gets as low as the chip alone.)
-#if defined(SHELF_ESP32)
+#if defined(SHELF_P4)
+#define WAKE_BUTTON "RST"                   // (the P4's BOOT button, GPIO 35, can't wake it from deep sleep)
+#elif defined(SHELF_ESP32)
 #define WAKE_BUTTON "BOOT"
 #else
 #define WAKE_BUTTON "PRG"
@@ -536,8 +552,10 @@ static void goDeepSleep() {
   WiFi.disconnect(true); WiFi.mode(WIFI_OFF);
   if (onSD) SDCARD.end();
   Serial.flush();
+#if !defined(SHELF_P4)
   rtc_gpio_pullup_en((gpio_num_t)PIN_BUTTON); rtc_gpio_pulldown_dis((gpio_num_t)PIN_BUTTON);
   esp_sleep_enable_ext0_wakeup((gpio_num_t)PIN_BUTTON, 0);
+#endif
   if (sleepMinutes) esp_sleep_enable_timer_wakeup((uint64_t)sleepMinutes * 60ULL * 1000000ULL);
   esp_deep_sleep_start();
 }
@@ -877,6 +895,11 @@ static void setupServer(AsyncWebServer& s) {
 static uint32_t btnDownAt = 0, tapAt = 0; static bool btnDown = false;
 static void handleButton() {
   bool down = digitalRead(PIN_BUTTON) == LOW; uint32_t now = millis();
+#if defined(SHELF_P4)
+  { static bool touchDown = false; static uint32_t touchAt = 0; int tx, ty;   // a finger on the screen = the button
+    if (now - touchAt >= 20) { touchAt = now; touchDown = p4lcd::touch(tx, ty); }
+    down = down || touchDown; }
+#endif
   if (tapAt && !down && now - tapAt >= 450) {       // just the one press: keep this page on for 30 seconds
     tapAt = 0; pageHeld = !pageHeld; holdNoteAt = now | 1; screenWake();
   }
@@ -991,7 +1014,7 @@ void setup() {
   gpio_deep_sleep_hold_dis();                 // let go of pins held through a power-off
 #if defined(SHELF_ESP32)
   gpio_hold_dis((gpio_num_t)OLED_INLINE_VCC);
-#elif defined(SHELF_XIAO)
+#elif defined(SHELF_XIAO) || defined(SHELF_P4)
   // (no Vext: GPIO 40 is the radio's BUSY line on the XIAO)
 #elif CONFIG_SPIRAM_MODE_OCT
   gpio_hold_dis((gpio_num_t)PIN_VEXT_R8);

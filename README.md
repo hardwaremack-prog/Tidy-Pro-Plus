@@ -13,12 +13,13 @@ next to the V4 and V4-R8. Pick the board at the top of the flasher.
 | Heltec V4 | 16 MB / 2 MB | TidyOS Pro + The Shelf (dual boot), or either one | 7.4 MB (12.4 MB TidyOS Pro only) |
 | Heltec V4-R8 | 16 MB / 8 MB | the same as the V4 | the same |
 | **Seeed XIAO ESP32S3** + Wio-SX1262 | 8 MB / 8 MB | TidyOS Pro only, **plus a VGA monitor and Bluetooth keyboard + mouse** | about **3.9 MB** |
-| **Waveshare ESP32-P4-WIFI6-Touch-LCD-7B** | 32 MB / 32 MB | TidyOS Pro only, **on its own 7" touch screen, with USB keyboard + mouse and the speaker** | about **23 MB** |
+| **Waveshare ESP32-P4-WIFI6-Touch-LCD-7B** | 32 MB / 32 MB | TidyOS Pro + The Shelf (dual boot), or TidyOS Pro only, **on its own 7" touch screen, with USB keyboard + mouse and the speaker** | about **17.9 MB** |
 
 ### New board: Waveshare ESP32-P4-WIFI6-Touch-LCD-7B (7" touch screen, ESP32-P4)
 
-Install it from the **ESP32-P4 7" touch** card on the flasher page (plug into the USB-C port marked UART). It's a much
-bigger chip than the S3 (RISC-V, 360 MHz, 32 MB of PSRAM), and the build uses what the board has:
+Install it from the **ESP32-P4 7" touch** card on the flasher page (plug into the USB-C port marked UART): **dual boot**
+with The Shelf, or TidyOS Pro only. The boot menu shows on the 7" screen; **tap** TidyOS Pro or The Shelf (or wait 5 s for
+the last one used). It's a much bigger chip than the S3 (RISC-V, 360 MHz, 32 MB of PSRAM), and TidyOS Pro uses what the board has:
 
 * **Its 7" 1024&times;600 IPS screen** (EK79007, MIPI-DSI). The 640&times;480 desktop is scaled to 800&times;600 in the middle,
   the same picture the browser gets (both work at once). Only changed rows are copied, about 30 times a second.
@@ -31,6 +32,10 @@ bigger chip than the S3 (RISC-V, 360 MHz, 32 MB of PSRAM), and the build uses wh
 * **The microSD slot** (4-bit SD/MMC) and **Wi-Fi 6** (through the board's ESP32-C6, which the firmware talks to over SDIO).
 * Left out: the 900 MHz field tools and GPS (no radio on this board), Bluetooth, the Shelf's ESP-NOW messages (Shelf
   messages still go over Wi-Fi). Deep Sleep turns the screen off and wakes with the **RST** button.
+
+**The Shelf on the P4** (`-DSHELF_P4`): its usual 128&times;64 screen pages, drawn in memory and shown 7&times; bigger on the 7"
+panel (`p4_lcd.h`, also used by the boot menu); a tap on the screen is the PRG button. The web app, files, music, messages
+and its updater work as on a V4; there's no LoRa mesh or ESP-NOW Coms (no radio for them), and deep sleep wakes with RST.
 
 To add a 900 MHz radio later, an SPI **SX1262** module (Ebyte **E22-900M22S**, or Waveshare **Core1262-HF**) on the
 2&times;12 header would do. The songs live in `docs/p4-songs/`; `tools/midi2h.py` turns them into `midi_songs.h`.
@@ -815,9 +820,11 @@ enable 53, microSD CLK 43 / CMD 44 / D0&ndash;D3 39&ndash;42, BOOT button 35, th
 
 ```
 ESP32-P4 7" board, 32 MB (partitions-p4.csv; the P4's bootloader is at 0x2000)
-0x010000  menu      1 MB  TidyBoot: installs updates, starts TidyOS Pro
+0x010000  menu      1 MB  TidyBoot: the boot menu on the 7" screen (tap one), installs updates
 0x110000  tidyos    7 MB  TidyOS Pro
-0x810000  ffat   23.9 MB  the board's file storage
+0x810000  shelf     4 MB  The Shelf (-DSHELF_P4)
+0xC10000  www       2 MB  The Shelf's web app (the V4's image)
+0xE10000  ffat   17.9 MB  the board's file storage (shared)
 ```
 
 ## Dual boot
@@ -880,8 +887,9 @@ image from The Shelf's installer site, and `tools/package.py` writes `firmware/`
 (`manifest-pro*.json`) and `shelf/ota/` (what a dual-boot Shelf updates from).
 
 **ESP32-P4** (`ONLY=p4 ./build.sh`): the P4 is only in **arduino-esp32 core 3.x** (3.3.13 here), so it builds from a
-second sketchbook, `P4_USER_DIR` (default `~/Arduino-p4`, with the core in `hardware/espressif/esp32`). It needs no extra
-libraries. The shared code builds on both cores (`idf5compat.h` and a few `ESP_IDF_VERSION_MAJOR` checks, also in FabGL).
+second sketchbook, `P4_USER_DIR` (default `~/Arduino-p4`, with the core in `hardware/espressif/esp32`). TidyOS Pro needs
+no extra libraries; the boot menu and The Shelf need **U8g2**, and The Shelf **ESPAsyncWebServer 3.3.23** and **ArduinoJson 7**,
+in that sketchbook's `libraries`. The shared code builds on both cores (`idf5compat.h` and a few `ESP_IDF_VERSION_MAJOR` checks, also in FabGL).
 
 Source map (in `source/TidyOSPro`):
 

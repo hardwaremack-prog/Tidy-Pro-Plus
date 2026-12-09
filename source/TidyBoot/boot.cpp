@@ -16,9 +16,7 @@
 // this menu. Waking from deep sleep skips the countdown and goes straight back to the last one.
 #include <Arduino.h>
 #include <Wire.h>
-#if !CONFIG_IDF_TARGET_ESP32P4
 #include <U8g2lib.h>
-#endif
 #include <SPI.h>
 #include <SD.h>
 #include <SD_MMC.h>
@@ -36,8 +34,8 @@
 #endif
 #include <string>
 
-#if CONFIG_IDF_TARGET_ESP32P4 // Waveshare ESP32-P4-WIFI6-Touch-LCD-7B: no OLED; its BOOT button is GPIO 35. With no Shelf
-  #define TIDYOS_P4 1           // on this board the menu never shows: it installs a waiting update and starts TidyOS Pro
+#if CONFIG_IDF_TARGET_ESP32P4 // Waveshare ESP32-P4-WIFI6-Touch-LCD-7B: no OLED, a 7" touch screen; BOOT button on GPIO 35
+  #define TIDYOS_P4 1           // the menu shows on the 7" screen (a big copy of the OLED picture): tap a name
   #define PIN_PRG  35
   #define PIN_LED  -1
   #define PIN_VEXT -1
@@ -64,15 +62,8 @@
 #define COUNTDOWN_S 5
 
 #ifdef TIDYOS_P4
-struct NoOled {                          // (no little screen: what it would say goes to the serial port)
-  void begin() {} void setContrast(int) {} void clearBuffer() {} void sendBuffer() {} void setFont(const void *) {}
-  void drawStr(int, int, const char * t) { if (t && *t) Serial.printf("[TidyBoot] %s\n", t); }
-  void drawBox(int, int, int, int) {} void drawFrame(int, int, int, int) {} void setDrawColor(int) {}
-};
-static NoOled oled;
-#define u8g2_font_6x12_tr nullptr
-#define u8g2_font_7x14B_tr nullptr
-#define u8g2_font_5x8_tr nullptr
+#include "p4_lcd.h"                      // the 7" screen shows this OLED picture 7x bigger; touch picks
+static U8G2_P4 oled;
 static SPIClass sdSpi;
 #else
 static U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(U8G2_R0, OLED_RST, OLED_SCL, OLED_SDA);
@@ -239,7 +230,11 @@ static void drawMenu(int sel, int secsLeft)
     oled.setDrawColor(1);
   }
   oled.setFont(u8g2_font_5x8_tr);
+#ifdef TIDYOS_P4
+  char b[40]; snprintf(b, sizeof(b), "Tap one, or wait  %2ds", secsLeft);
+#else
   char b[40]; snprintf(b, sizeof(b), "PRG: switch  hold: go  %2ds", secsLeft);
+#endif
   oled.drawStr(0, 58, b);
   oled.drawFrame(0, 60, 128, 4);
   oled.drawBox(0, 60, 128 * secsLeft / COUNTDOWN_S, 4);
@@ -259,6 +254,9 @@ void setup()
   pinMode(PIN_PRG, INPUT_PULLUP);
   if (PIN_VEXT >= 0) { pinMode(PIN_VEXT, OUTPUT); digitalWrite(PIN_VEXT, LOW); }   // screen power on
   delay(60);
+#ifdef TIDYOS_P4
+  p4lcd::begin(); p4lcd::touchBegin();
+#endif
   oled.begin(); oled.setContrast(200);
 
   s_tidy  = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY, "tidyos");
@@ -304,6 +302,12 @@ void setup()
     if (!down) downAt = 0;
     wasDown = down;
     if (left * 10 + sel != shown) { shown = left * 10 + sel; drawMenu(sel, left); }
+#ifdef TIDYOS_P4
+    {                                 // 7" touch screen: tap a name to start it (rows at 16-31 and 32-47 of the picture)
+      int tx, ty;
+      if (p4lcd::touch(tx, ty) && ty >= 14 && ty < 50) { int pick = ty < 32 ? 0 : 1; drawMenu(pick, left); startApp(pick ? s_shelf : s_tidy, pick ? "The Shelf" : "TidyOS Pro"); }
+    }
+#endif
     delay(15);
   }
   startApp(sel ? s_shelf : s_tidy, sel ? "The Shelf" : "TidyOS Pro");

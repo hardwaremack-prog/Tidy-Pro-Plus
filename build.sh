@@ -18,9 +18,9 @@
 #
 # Waveshare ESP32-P4-WIFI6-Touch-LCD-7B (ONLY=p4, or P4=1 to add it to a full build): the ESP32-P4 is only in
 # arduino-esp32 core 3.x (3.3.13 used), so it builds from its own sketchbook, P4_USER_DIR (default ~/Arduino-p4),
-# with that core in $P4_USER_DIR/hardware/espressif/esp32. No extra libraries: it uses FabGL from this repo,
-# and the core's own I2S, Wire, SD_MMC, USB host and MIPI-DSI drivers. TidyOS Pro only (no Shelf), every app on,
-# with source/TidyOSPro/partitions-p4.csv (32 MB flash). The songs for its Speaker app: tools/midi2h.py.
+# with that core in $P4_USER_DIR/hardware/espressif/esp32, and U8g2, ESPAsyncWebServer 3.3.23 and ArduinoJson 7 in
+# its libraries (for the boot menu and The Shelf). Dual boot like the V4 (The Shelf built with -DSHELF_P4), every app
+# on, source/TidyOSPro/partitions-p4.csv (32 MB flash). The songs for its Speaker app: tools/midi2h.py.
 set -euo pipefail
 cd "$(dirname "$0")"
 VER=$(sed -n 's/^#define TIDYOS_VERSION "\(.*\)"/\1/p' source/TidyOSPro/config.h)
@@ -50,6 +50,13 @@ for v in $TARGETS; do
       --build-property "upload.maximum_size=7340032" --build-path "$B/b-p4" "$B/src-p4/TidyOSPro"
     ARDUINO_DIRECTORIES_USER="$P4U" arduino-cli compile --fqbn "$F" --build-property "compiler.cpp.extra_flags=-DTIDYOS_P4" \
       --build-property "upload.maximum_size=1048576" --build-path "$B/b-bootp4" "$B/src-p4/TidyBoot"
+    [ -n "${SKIP_SHELF:-}" ] && continue
+    # The Shelf for the P4 (-DSHELF_P4): its screen pages on the 7" panel, the board's microSD slot, no radio
+    rm -rf "$B/src-shelfp4"; mkdir -p "$B/src-shelfp4"; cp -a source/ShelfDual/ShelfV4 "$B/src-shelfp4/"
+    cp source/TidyOSPro/partitions-p4.csv "$B/src-shelfp4/ShelfV4/partitions.csv"
+    ARDUINO_DIRECTORIES_USER="$P4U" arduino-cli compile --fqbn "$F" --library "$PWD/source/ShelfDual/libraries/AsyncTCP" \
+      --build-property "compiler.cpp.extra_flags=-DCONFIG_ASYNC_TCP_RUNNING_CORE=0 -DCONFIG_ASYNC_TCP_STACK_SIZE=16384 -DCONFIG_ASYNC_TCP_QUEUE_SIZE=256 -DSHELF_DUALBOOT -DSHELF_P4" \
+      --build-property "upload.maximum_size=4194304" --build-path "$B/b-shelfp4" "$B/src-shelfp4/ShelfV4"
     continue
   fi
   psram=enabled; sfx=""; flash=16M; xf=""; SK=source/TidyOSPro; BK=source/TidyBoot; usb="USBMode=hwcdc,CDCOnBoot=cdc"; maxapp=3145728
