@@ -13,8 +13,9 @@
 #include <cmath>
 #include <time.h>
 #include <algorithm>
-#ifdef TIDYOS_P4
-#define BUILDER_SQLITE 1                                 // SQLite (libraries/Sqlite3Esp32) for the Db... functions
+#if defined(TIDYOS_P4) || defined(TIDYOS_XIAO)
+#define BUILDER_SQLITE 1                                 // SQLite (libraries/Sqlite3Esp32) for the Db... functions (the V4s
+                                                         // have too little firmware room: there it waits for SD-card plugins)
 #include <sqlite3.h>
 #endif
 
@@ -394,7 +395,11 @@ public:
   int paramCount(const std::string & name) { auto it = procs.find(lower(name)); return it == procs.end() ? 0 : it->second.params.size(); }
 
   Val callProc(const Proc & p, std::vector<Val> & args) {
+#ifdef TIDYOS_P4
     if (depth > 60) fail("too many Subs calling Subs (one keeps calling itself?)");
+#else
+    if (depth > 30) fail("too many Subs calling Subs (one keeps calling itself?)");                   // (a smaller stack)
+#endif
     Frame f;
     for (size_t i = 0; i < p.params.size(); ++i) f.loc[p.params[i]].v = i < args.size() ? args[i] : Val();
     if (p.func) f.fn = p.name;
@@ -673,6 +678,9 @@ public:
     if (p != procs.end()) { callProc(p->second, args); return R_NORMAL; }
     Val r;
     if (builtin(k, args, r)) return R_NORMAL;
+#ifndef BUILDER_SQLITE
+    if (k.compare(0, 2, "db") == 0 && (k == "dbopen" || k == "dbexec" || k == "dbclose")) fail("this board's TidyOS has no SQLite (the P4 and the XIAO have it)");
+#endif
     if (a + 1 == b && findVar(k)) fail(k + " on its own doesn't do anything (did you mean " + k + " = something?)");
     fail("there's no Sub called " + k);
   }
@@ -927,6 +935,10 @@ public:
     callArgs(c, args);
     Val r;
     if (builtin(n, args, r)) return r;
+#ifndef BUILDER_SQLITE
+    if (n.compare(0, 2, "db") == 0 && (n == "dbquery" || n == "dbfield" || n == "dbrows" || n == "dbcols" || n == "dbcolname" || n == "dblastid"))
+      fail("this board's TidyOS has no SQLite (the P4 and the XIAO have it)");
+#endif
     if (br) fail("there's no function called " + n);
     if (host->isObject(n)) fail(n + " is a control: use one of its properties, like " + n + ".Caption");
     if (fr && n == fr->fn) return fr->ret;

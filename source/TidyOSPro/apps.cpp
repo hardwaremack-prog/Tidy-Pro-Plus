@@ -568,7 +568,7 @@ void openSpeaker()
   SpeakerApp::inst->open();
 }
 #endif
-#ifdef TIDYOS_P4
+#ifndef TIDYOS_V3                   // (boards with PSRAM: the V4s, the XIAO and the P4)
 #include "builder_app.h"            // Builder: make your own apps, the Visual Basic way
 #endif
 

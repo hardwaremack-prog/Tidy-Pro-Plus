@@ -640,6 +640,8 @@ static const char * const ART_TOUCH[16] = {
   "..####.#.####...", "...#..###..#....", "...#...#...#....", "....#.....#.....", ".....#####......", ".......#........",
   "................", "................", "................", "................" };
 static void openTouchSetup() { p4TouchCalibrate(); }
+#endif
+#ifndef TIDYOS_V3
 void openBuilder();     // apps.cpp (builder_app.h): make your own apps, the Visual Basic way
 static const char * const ART_BUILDER[16] = {
   "................", ".##############.", ".#aaaaaaaaaa#a#.", ".##############.", ".#wwwwwwwwwwww#.", ".#w########www#.",
@@ -843,6 +845,8 @@ static const DeskIcon ALL_ICONS[] = {
 #ifdef TIDYOS_P4
   { "Speaker",    ART_SPEAKER, nullptr, openSpeaker, 34 },
   { "Touch Setup", ART_TOUCH, nullptr, openTouchSetup, 35 },
+#endif
+#ifndef TIDYOS_V3
   { "Builder",    ART_BUILDER, nullptr, openBuilder, 36 },
 #endif
   { "Clone",      ART_CLONE, nullptr, openClone, 5 },
@@ -2363,8 +2367,12 @@ static void updStatus(const char * msg, int pct)  // update mode: the browser sc
   splash(msg, pct);
 }
 
-#ifdef TIDYOS_P4
+#if defined(TIDYOS_P4)
 SET_LOOP_TASK_STACK_SIZE(48 * 1024);   // the P4 has room: Builder's BASIC and SQLite run in this task too
+#elif defined(TIDYOS_XIAO)
+SET_LOOP_TASK_STACK_SIZE(32 * 1024);   // Builder's BASIC and SQLite run in this task too
+#elif !defined(TIDYOS_V3)
+SET_LOOP_TASK_STACK_SIZE(24 * 1024);   // Builder's BASIC runs in this task too
 #else
 SET_LOOP_TASK_STACK_SIZE(16 * 1024);   // the desktop and every app run in the loop task: 8 KB was the classic ESP32's size
 #endif
