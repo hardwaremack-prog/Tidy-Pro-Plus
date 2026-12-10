@@ -400,6 +400,9 @@ static void setupStorage() {
       onSD = true;
       sdMode = t.what;                     // shown on the settings page
       Serial.printf("[shelf] microSD found on SD/MMC, %s\n", t.what);
+#if defined(SHELF_P4)
+      logBegin("shelf", "/sd");            // from here the serial port also goes into /sd/Logs
+#endif
       break;
     }
     SD_MMC.end();

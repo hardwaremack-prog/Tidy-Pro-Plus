@@ -23,6 +23,9 @@
 #if defined(SHELF_P4)
 #define SHELF_NO_RADIO 1
 #define SHELF_MMC 1
+#ifdef __cplusplus
+#include "p4_seriallog.h"     // the serial port also goes into /Logs on the SD card (kept 7 days)
+#endif
 #endif
 // SHELF_ESP32: a plain ESP32 dev board (NodeMCU-32S / ESP32-DevKitC, ESP32-D0WD, 4 MB flash):
 // no LoRa radio, no battery, and a screen only if you add one (SSD1306 on GPIO 21/22).

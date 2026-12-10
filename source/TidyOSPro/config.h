@@ -255,3 +255,7 @@
 // Screen
 #define SCREEN_W 640
 #define SCREEN_H 480
+
+#if CONFIG_IDF_TARGET_ESP32P4 && defined(__cplusplus)
+#include "p4_seriallog.h"   // the P4: the serial port also goes into /Logs on the SD card (kept 7 days)
+#endif

@@ -1664,6 +1664,9 @@ static bool mountMMC()
     if (SD_MMC.begin(SD_MOUNT, t.oneBit, false, t.khz, 2) && SD_MMC.cardType() != CARD_NONE) {
       gSDWiring = t.what; s_sdMmc = true;
       Serial.printf("[TidyOS] SD card found in %s (%llu MB)\n", t.what, SD_MMC.cardSize() >> 20);
+#ifdef TIDYOS_P4
+      logBegin("tidyos", SD_MOUNT);          // from here the serial port also goes into /SD/Logs
+#endif
       return true;
     }
     SD_MMC.end();
