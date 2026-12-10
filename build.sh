@@ -82,7 +82,7 @@ for v in $TARGETS; do
   F="espressif:esp32:esp32s3:FlashSize=$flash,FlashMode=qio,PSRAM=$psram,$usb,CPUFreq=240"
   XL=(); [ $v = xiao ] && XL=(--library "$PWD/libraries/Sqlite3Esp32")   # Builder's SQLite (the XIAO has the room)
   arduino-cli compile --fqbn "$F" ${TP[@]+"${TP[@]}"} ${XL[@]+"${XL[@]}"} --library "$PWD/libraries/FabGL" \
-    --build-property "compiler.cpp.extra_flags=-DTIDYOS_HTML5 $xf" \
+    --build-property "compiler.cpp.extra_flags=-DTIDYOS_HTML5 -mtext-section-literals $xf" \
     --build-property "compiler.c.elf.extra_flags=-Wl,--wrap=ff_disk_read -Wl,--wrap=ff_disk_write -Wl,--wrap=esp_panic_handler" \
     --build-property "upload.maximum_size=$maxapp" --build-path "$B/b-s3$sfx" "$SK"
   # the full build: every TidyOS-ESP32 app as well (the flasher picks which ones show). apps.cpp is big enough that
