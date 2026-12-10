@@ -34,9 +34,13 @@ the last one used). It's a much bigger chip than the S3 (RISC-V, 360 MHz, 32 MB 
 * Left out: the 900 MHz field tools and GPS (no radio on this board), Bluetooth, the Shelf's ESP-NOW messages (Shelf
   messages still go over Wi-Fi). Deep Sleep turns the screen off and wakes with the **RST** button.
 
-**The Shelf on the P4** (`-DSHELF_P4`): its usual 128&times;64 screen pages, drawn in memory and shown 7&times; bigger on the 7"
-panel (`p4_lcd.h`, also used by the boot menu); a tap on the screen is the PRG button. The web app, files, music, messages
-and its updater work as on a V4; there's no LoRa mesh or ESP-NOW Coms (no radio for them), and deep sleep wakes with RST.
+**The Shelf on the P4** (`-DSHELF_P4`): its usual 128&times;64 screen pages, drawn in memory and shown 5&times; bigger at the top
+left of the 7" panel (`p4_lcd.h`, also used by the boot menu, which shows them 7&times;), with touch buttons beside them
+(`p4_touchui.cpp`): **Next page**, **Hold page / Turn pages**, **Web address** and **Screen off**; a tap on the pages
+themselves is still the PRG button. Underneath is a music player for the board's **speaker** (`p4_speaker.cpp`: ES8311
+codec, MP3 via libhelix, PCM WAV, and MIDI with TidyOS Pro's little synthesiser): **Songs** lists the MP3, WAV and MIDI files
+on the Music and MIDI shelves (and one folder down), then Prev, Play / Pause, Next, Stop, Vol &minus; / +, Shuffle. The web
+app, files, messages and its updater work as on a V4; there's no LoRa mesh or ESP-NOW Coms (no radio for them), and deep sleep wakes with RST.
 
 To add a 900 MHz radio later, an SPI **SX1262** module (Ebyte **E22-900M22S**, or Waveshare **Core1262-HF**) on the
 2&times;12 header would do. The songs live in `docs/p4-songs/`; `tools/midi2h.py` turns them into `midi_songs.h`.

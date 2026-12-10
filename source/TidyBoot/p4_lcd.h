@@ -1,7 +1,9 @@
 // Waveshare ESP32-P4-WIFI6-Touch-LCD-7B: the 7" screen as a big copy of a 128x64 OLED, plus its touch screen.
 // Used by the boot menu (TidyBoot) and The Shelf, which both draw their screens with U8g2 as on the Heltecs:
 // here U8G2_P4 keeps the 128x64 picture in memory (nothing goes out on I2C) and each sendBuffer() shows it
-// 7 times bigger in the middle of the 1024x600 panel. TidyOS Pro has its own, full-size screen (p4_board.cpp).
+// bigger on the 1024x600 panel: 7x in the middle (boot menu), or wherever setArea() puts it (The Shelf puts it
+// top-left at 5x, next to its touch buttons). It also draws text and buttons for touch screens (fill, text,
+// button) with U8g2's fonts. TidyOS Pro has its own, full-size screen (p4_board.cpp).
 // The same file is in source/TidyBoot and source/ShelfDual/ShelfV4: keep the two copies the same.
 #pragma once
 #include "sdkconfig.h"
@@ -11,6 +13,9 @@
 #include <U8g2lib.h>
 #include <Preferences.h>
 #include <string.h>
+#include <string>
+#include <mutex>
+#include "freertos/semphr.h"
 #include "esp_cache.h"
 #include "esp_ldo_regulator.h"
 #include "esp_lcd_mipi_dsi.h"
@@ -18,19 +23,32 @@
 #include "esp_lcd_panel_io.h"
 
 namespace p4lcd {
-static const int W = 1024, H = 600, SCALE = 7, OW = 128 * SCALE, OH = 64 * SCALE, X0 = (W - OW) / 2, Y0 = (H - OH) / 2;
-static const int PIN_RST = 33, PIN_BL = 32;
-static const uint16_t FG = 0xE7DF, BG = 0x0861;      // pale blue-white on near black, like the OLEDs
-static uint16_t * fb = nullptr;
-static uint8_t last[1024];
-static bool lastValid = false, blAttached = false;
-static int blPct = 100;
-static uint8_t gtAddr = 0;
-static int gtW = W, gtH = H;
+// (inline variables: one copy shared by every file that includes this)
+inline constexpr int W = 1024, H = 600;
+inline constexpr int PIN_RST = 33, PIN_BL = 32;
+inline constexpr uint16_t FG = 0xE7DF, BG = 0x0861;      // pale blue-white on near black, like the OLEDs
+inline int SCALE = 7, X0 = (W - 128 * 7) / 2, Y0 = (H - 64 * 7) / 2;   // where the 128x64 picture goes
+inline uint16_t * fb = nullptr;
+inline uint8_t last[1024];
+inline bool lastValid = false, blAttached = false, mirrorOn = true;
+inline int blPct = 100;
+inline uint8_t gtAddr = 0;
+inline int gtW = W, gtH = H;
+
+// the touch controller and the audio codec share I2C bus 0: one at a time
+inline SemaphoreHandle_t i2cLock()
+{
+  static SemaphoreHandle_t m = xSemaphoreCreateRecursiveMutex();
+  return m;
+}
+// the picture's area can be switched off (mirrorOn) while something else uses the whole screen
+inline std::recursive_mutex & drawLock() { static std::recursive_mutex m; return m; }
+struct I2CGuard { I2CGuard() { xSemaphoreTakeRecursive(i2cLock(), portMAX_DELAY); } ~I2CGuard() { xSemaphoreGiveRecursive(i2cLock()); } };
+
 // TidyOS Pro's touch setup (3 taps) saves how the touch screen lines up with the panel; use the same
 struct Cal { bool ok = false, swap = false; int x0 = 0, x1 = 1, y0 = 0, y1 = 1; };
-static Cal cal;
-static const int CX0 = 120, CX1 = W - 120, CY0 = 110, CY1 = H - 110;   // (its target positions)
+inline Cal cal;
+inline constexpr int CX0 = 120, CX1 = W - 120, CY0 = 110, CY1 = H - 110;   // (its target positions)
 inline void calLoad()
 {
   Preferences p;
@@ -49,6 +67,8 @@ inline void mapRaw(int rx, int ry, int & px, int & py)
     px = CX0 + (a - cal.x0) * (CX1 - CX0) / (cal.x1 - cal.x0);
     py = CY0 + (b - cal.y0) * (CY1 - CY0) / (cal.y1 - cal.y0);
   } else { px = W - 1 - rx * W / gtW; py = ry * H / gtH; }   // not set up yet: the panel's usual way round
+  px = px < 0 ? 0 : px >= W ? W - 1 : px;
+  py = py < 0 ? 0 : py >= H ? H - 1 : py;
 }
 
 inline void backlight(int pct)
@@ -57,6 +77,31 @@ inline void backlight(int pct)
   if (!blAttached) { blAttached = ledcAttach(PIN_BL, 5000, 10); if (blAttached) ledcOutputInvert(PIN_BL, true); }
   if (blAttached) ledcWrite(PIN_BL, (uint32_t)(1023 * (pct < 0 ? 0 : pct > 100 ? 100 : pct) / 100));
 }
+
+inline void flush(int x, int y, int w, int h)              // hand a changed area to the panel's DMA
+{
+  if (!fb) return;
+  if (x < 0) { w += x; x = 0; } if (y < 0) { h += y; y = 0; }
+  if (x + w > W) w = W - x; if (y + h > H) h = H - y;
+  if (w <= 0 || h <= 0) return;
+  for (int j = y; j < y + h; ++j) esp_cache_msync(fb + (size_t)j * W + x, w * 2, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+}
+inline void fill(int x, int y, int w, int h, uint16_t c, bool show = true)
+{
+  if (!fb) return;
+  for (int j = y < 0 ? 0 : y; j < y + h && j < H; ++j) {
+    uint16_t * r = fb + (size_t)j * W;
+    for (int i = x < 0 ? 0 : x; i < x + w && i < W; ++i) r[i] = c;
+  }
+  if (show) flush(x, y, w, h);
+}
+inline void frameAround()                                  // the dark plate around the OLED picture
+{
+  fill(X0 - 6, Y0 - 6, 128 * SCALE + 12, 64 * SCALE + 12, BG);
+}
+
+// where the 128x64 picture goes (and how big); redraws it there next time
+inline void setArea(int x0, int y0, int scale) { X0 = x0; Y0 = y0; SCALE = scale; lastValid = false; }
 
 inline bool begin()
 {
@@ -90,8 +135,8 @@ inline bool begin()
   if (esp_lcd_dpi_panel_get_frame_buffer(panel, 1, &f) != ESP_OK || !f) return false;
   fb = (uint16_t *)f;
   for (int i = 0; i < W * H; ++i) fb[i] = 0;
-  for (int y = Y0 - 6; y < Y0 + OH + 6; ++y) for (int x = X0 - 6; x < X0 + OW + 6; ++x) fb[y * W + x] = BG;
   esp_cache_msync(fb, W * H * 2, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+  frameAround();
   backlight(blPct);
   return true;
 }
@@ -99,8 +144,10 @@ inline bool begin()
 // shows a U8g2 full buffer (128x64, SSD1306 page order: byte = 8 pixels down) on the panel
 inline void mirror(const uint8_t * buf)
 {
-  if (!fb || !buf) return;
+  std::lock_guard<std::recursive_mutex> lk(drawLock());
+  if (!fb || !buf || !mirrorOn) return;
   if (lastValid && !memcmp(last, buf, 1024)) return;
+  const int ow = 128 * SCALE;
   for (int page = 0; page < 8; ++page) {
     if (lastValid && !memcmp(last + page * 128, buf + page * 128, 128)) continue;
     for (int bit = 0; bit < 8; ++bit) {
@@ -110,16 +157,70 @@ inline void mirror(const uint8_t * buf)
         uint16_t c = (buf[page * 128 + x] >> bit) & 1 ? FG : BG;
         for (int k = 0; k < SCALE; ++k) row[x * SCALE + k] = c;
       }
-      for (int k = 1; k < SCALE; ++k) memcpy(row + (size_t)k * W, row, OW * 2);
-      for (int k = 0; k < SCALE; ++k) esp_cache_msync(row + (size_t)k * W, OW * 2, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+      for (int k = 1; k < SCALE; ++k) memcpy(row + (size_t)k * W, row, ow * 2);
+      for (int k = 0; k < SCALE; ++k) esp_cache_msync(row + (size_t)k * W, ow * 2, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
     }
   }
   memcpy(last, buf, 1024); lastValid = true;
 }
 
+// ---- text and buttons, drawn with U8g2's fonts (each piece is drawn in a 128x64 scratch picture, then copied)
+class TextPad : public U8G2 {
+public:
+  TextPad() : U8G2() { u8g2_Setup_ssd1306_i2c_128x64_noname_f(&u8g2, U8G2_R0, u8x8_byte_empty, u8x8_dummy_cb); begin(); setFontMode(1); }
+};
+inline TextPad & pad() { static TextPad p; return p; }
+inline int textW(const char * t, const uint8_t * font, int scale = 1) { pad().setFont(font); return pad().getUTF8Width(t) * scale; }
+inline int textH(const uint8_t * font, int scale = 1) { pad().setFont(font); return (pad().getAscent() - pad().getDescent()) * scale; }
+// text at x,y (top-left), clipped to maxW pixels wide; returns how wide it came out
+inline int text(int x, int y, const char * t, const uint8_t * font, uint16_t fg, uint16_t bg, int scale = 1, int maxW = 4000)
+{
+  if (!fb || !t) return 0;
+  TextPad & p = pad();
+  p.setFont(font);
+  const int asc = p.getAscent(), hgt = asc - p.getDescent();
+  int drawn = 0;
+  std::string rest(t);
+  while (!rest.empty() && drawn < maxW) {
+    // the longest start of the rest that fits in the 128-pixel scratch picture (whole UTF-8 characters)
+    size_t n = rest.size();
+    while (n > 0 && p.getUTF8Width(rest.substr(0, n).c_str()) > 124) { do --n; while (n > 0 && ((uint8_t)rest[n] & 0xC0) == 0x80); }
+    if (n == 0) break;
+    std::string piece = rest.substr(0, n);
+    rest.erase(0, n);
+    p.clearBuffer();
+    p.drawUTF8(0, asc, piece.c_str());
+    int w = p.getUTF8Width(piece.c_str());
+    const uint8_t * b = p.getBufferPtr();
+    for (int yy = 0; yy < hgt && yy < 64; ++yy)
+      for (int xx = 0; xx < w && drawn + xx * scale < maxW; ++xx) {
+        bool on = (b[(yy >> 3) * 128 + xx] >> (yy & 7)) & 1;
+        fill(x + drawn + xx * scale, y + yy * scale, scale, scale, on ? fg : bg, false);
+      }
+    drawn += w * scale;
+  }
+  flush(x, y, drawn < maxW ? drawn : maxW, hgt * scale);
+  return drawn;
+}
+
+struct Btn { int x, y, w, h; };
+inline bool inBtn(const Btn & b, int px, int py) { return px >= b.x && px < b.x + b.w && py >= b.y && py < b.y + b.h; }
+// a rounded-ish button with its label in the middle
+inline void button(const Btn & b, const char * label, const uint8_t * font, uint16_t face, uint16_t ink, uint16_t edge)
+{
+  fill(b.x, b.y, b.w, b.h, edge, false);
+  fill(b.x + 2, b.y + 2, b.w - 4, b.h - 4, face, false);
+  fill(b.x, b.y, 2, 2, BG, false); fill(b.x + b.w - 2, b.y, 2, 2, BG, false);
+  fill(b.x, b.y + b.h - 2, 2, 2, BG, false); fill(b.x + b.w - 2, b.y + b.h - 2, 2, 2, BG, false);
+  flush(b.x, b.y, b.w, b.h);
+  int tw = textW(label, font), th = textH(font);
+  text(b.x + (b.w - tw) / 2, b.y + (b.h - th) / 2, label, font, ink, face, 1, b.w - 8);
+}
+
 // ---- touch (GT911 on I2C SDA 7 / SCL 8)
 inline bool gtRead(uint16_t reg, uint8_t * b, int n)
 {
+  I2CGuard g;
   Wire.beginTransmission(gtAddr); Wire.write(reg >> 8); Wire.write(reg & 0xFF);
   if (Wire.endTransmission() != 0) return false;
   if (Wire.requestFrom((int)gtAddr, n) != n) return false;
@@ -145,8 +246,8 @@ inline bool touchBegin()
   gtAddr = 0;
   return false;
 }
-// true while a finger is down; x / y in the OLED picture's pixels (0..127, 0..63, clamped)
-inline bool touch(int & x, int & y)
+// true while a finger is down; px / py in panel pixels (0..1023, 0..599)
+inline bool touchPanel(int & px, int & py)
 {
   static bool down = false;
   static int lx = 0, ly = 0;
@@ -155,17 +256,21 @@ inline bool touch(int & x, int & y)
   if (!gtRead(0x814E, b, 6)) return down;
   if (b[0] & 0x80) {
     int n = b[0] & 0x0F;
-    Wire.beginTransmission(gtAddr); Wire.write(0x81); Wire.write(0x4E); Wire.write(0); Wire.endTransmission();
+    { I2CGuard g; Wire.beginTransmission(gtAddr); Wire.write(0x81); Wire.write(0x4E); Wire.write(0); Wire.endTransmission(); }
     down = n > 0;
-    if (down) {
-      int tx, ty;
-      mapRaw(b[2] | b[3] << 8, b[4] | b[5] << 8, tx, ty);
-      lx = (tx - X0) / SCALE; ly = (ty - Y0) / SCALE;
-      lx = lx < 0 ? 0 : lx > 127 ? 127 : lx; ly = ly < 0 ? 0 : ly > 63 ? 63 : ly;
-    }
+    if (down) mapRaw(b[2] | b[3] << 8, b[4] | b[5] << 8, lx, ly);
   }
-  x = lx; y = ly;
+  px = lx; py = ly;
   return down;
+}
+// the same, in the OLED picture's pixels (0..127, 0..63, clamped)
+inline bool touch(int & x, int & y)
+{
+  int px, py;
+  bool d = touchPanel(px, py);
+  x = (px - X0) / SCALE; y = (py - Y0) / SCALE;
+  x = x < 0 ? 0 : x > 127 ? 127 : x; y = y < 0 ? 0 : y > 63 ? 63 : y;
+  return d;
 }
 }  // namespace p4lcd
 

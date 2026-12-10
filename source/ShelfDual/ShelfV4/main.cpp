@@ -62,7 +62,8 @@ SPIClass sdSPI(FSPI);              // XIAO: the LoRa radio uses this bus too (co
 static SPIClass sdSPI(FSPI);
 #endif
 #if defined(SHELF_P4)
-#include "p4_lcd.h"                                // the 7" panel shows this 128x64 picture 7x bigger
+#include "p4_lcd.h"                                // the 7" panel shows this 128x64 picture 5x bigger, with touch buttons
+void p4UiBegin(); bool p4UiTick();                 // p4_touchui.cpp
 static U8G2_P4 oled;
 #else
 static U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(U8G2_R0, OLED_RST, OLED_SCL, OLED_SDA);
@@ -135,6 +136,7 @@ static bool tryVext(int pin, int level) {
 
 static void powerOLED() {
 #if defined(SHELF_P4)
+  p4lcd::setArea(24, 24, 5);        // the pages top left; touch buttons and the music player round them
   oledOK = p4lcd::begin();          // the 7" panel (MIPI-DSI) and its touch screen
   p4lcd::touchBegin();
   Serial.printf("[shelf] 7-inch screen %s\n", oledOK ? "on" : "didn't start");
@@ -368,6 +370,13 @@ static void drawStatusPage() {
   oled.drawStr(0, 62, bottom.c_str());
 }
 #include "screen_pages.h"
+#if defined(SHELF_P4)
+// for the touch buttons (p4_touchui.cpp)
+void shelfUiNextPage() { screenWake(); nextPageNow = true; }
+bool shelfUiHeld() { return pageHeld; }
+void shelfUiToggleHold() { screenWake(); pageHeld = !pageHeld; holdNoteAt = millis() | 1; }
+void shelfUiStatusPage() { screenWake(); page = P_STATUS; pageAt = millis(); pageLen = pageDuration(P_STATUS); pageHeld = true; holdNoteAt = millis() | 1; }
+#endif
 
 // ------------------------------------------------------------ storage
 const char* sdMode = "";                   // V4 MMC: how the card came up ("4-bit, 40 MHz" ...)
@@ -588,6 +597,10 @@ static void wifiWatch(uint32_t now) {
 static bool wifiNap = false;
 static void powerTick(uint32_t now) {
   bool busy = !pwrSave || now - lastWebAt < 90000 || streamsActive > 0 || otaPercent >= 0;
+#if defined(SHELF_P4)
+  // (the P4 runs at 360 MHz and doesn't do 240 / 80; it stays at full speed: the speaker needs it, and it's plugged in)
+  if (busy && slowNow) slowNow = false; else if (!busy && !slowNow) slowNow = true;
+#else
   if (busy && slowNow) {
     setCpuFrequencyMhz(240);
     slowNow = false;
@@ -595,6 +608,7 @@ static void powerTick(uint32_t now) {
     setCpuFrequencyMhz(80);
     slowNow = true;
   }
+#endif
   bool nap = slowNow && staOK && !apActive && !comsWifiOn() && !onPiHotspot();   // (Meshed Comms on 900 MHz only: the Wi-Fi can still nap)
   // napping: the radio sleeps between the router's beacons and wakes for every one, so it still
   // hears everything addressed to it; full speed again with the first request
@@ -896,9 +910,7 @@ static uint32_t btnDownAt = 0, tapAt = 0; static bool btnDown = false;
 static void handleButton() {
   bool down = digitalRead(PIN_BUTTON) == LOW; uint32_t now = millis();
 #if defined(SHELF_P4)
-  { static bool touchDown = false; static uint32_t touchAt = 0; int tx, ty;   // a finger on the screen = the button
-    if (now - touchAt >= 20) { touchAt = now; touchDown = p4lcd::touch(tx, ty); }
-    down = down || touchDown; }
+  if (oledOK) down = down || p4UiTick();           // touch buttons; a finger on the pages = the button
 #endif
   if (tapAt && !down && now - tapAt >= 450) {       // just the one press: keep this page on for 30 seconds
     tapAt = 0; pageHeld = !pageHeld; holdNoteAt = now | 1; screenWake();
@@ -1027,6 +1039,9 @@ void setup() {
   pinMode(PIN_BUTTON, INPUT_PULLUP);
   fsLock = xSemaphoreCreateRecursiveMutex();
   powerOLED();
+#if defined(SHELF_P4)
+  if (oledOK) p4UiBegin();                          // touch buttons + the speaker's player
+#endif
   oledMsg("THE SHELF", BOARD_NAME, "Starting...");
   ledBegin();
 
