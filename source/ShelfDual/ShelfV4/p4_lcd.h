@@ -103,6 +103,11 @@ inline void frameAround()                                  // the dark plate aro
 // where the 128x64 picture goes (and how big); redraws it there next time
 inline void setArea(int x0, int y0, int scale) { X0 = x0; Y0 = y0; SCALE = scale; lastValid = false; }
 
+inline bool why(const char * step, esp_err_t e)       // (says on the serial port which step failed)
+{
+  Serial.printf("[p4lcd] 7-inch screen: %s failed: %s\n", step, esp_err_to_name(e));
+  return false;
+}
 inline bool begin()
 {
   if (fb) return true;
@@ -110,14 +115,14 @@ inline bool begin()
   digitalWrite(PIN_RST, LOW); delay(10); digitalWrite(PIN_RST, HIGH); delay(20);
   esp_ldo_channel_handle_t ldo = nullptr;
   esp_ldo_channel_config_t lc = {}; lc.chan_id = 3; lc.voltage_mv = 2500;
-  if (esp_ldo_acquire_channel(&lc, &ldo) != ESP_OK) return false;
+  if (esp_err_t e = esp_ldo_acquire_channel(&lc, &ldo)) return why("LDO 3", e);
   esp_lcd_dsi_bus_config_t bc = {}; bc.bus_id = 0; bc.num_data_lanes = 2;
   bc.phy_clk_src = (mipi_dsi_phy_pllref_clock_source_t)0; bc.lane_bit_rate_mbps = 1000;
   esp_lcd_dsi_bus_handle_t bus = nullptr;
-  if (esp_lcd_new_dsi_bus(&bc, &bus) != ESP_OK) return false;
+  if (esp_err_t e = esp_lcd_new_dsi_bus(&bc, &bus)) return why("DSI bus", e);
   esp_lcd_dbi_io_config_t ioc = {}; ioc.virtual_channel = 0; ioc.lcd_cmd_bits = 8; ioc.lcd_param_bits = 8;
   esp_lcd_panel_io_handle_t io = nullptr;
-  if (esp_lcd_new_panel_io_dbi(bus, &ioc, &io) != ESP_OK) return false;
+  if (esp_err_t e = esp_lcd_new_panel_io_dbi(bus, &ioc, &io)) return why("DBI", e);
   esp_lcd_dpi_panel_config_t pc = {};
   pc.virtual_channel = 0; pc.dpi_clk_src = MIPI_DSI_DPI_CLK_SRC_DEFAULT; pc.dpi_clock_freq_mhz = 52;
   pc.pixel_format = LCD_COLOR_PIXEL_FORMAT_RGB565; pc.num_fbs = 1;
@@ -125,14 +130,14 @@ inline bool begin()
   pc.video_timing.hsync_pulse_width = 10; pc.video_timing.hsync_back_porch = 160; pc.video_timing.hsync_front_porch = 160;
   pc.video_timing.vsync_pulse_width = 1;  pc.video_timing.vsync_back_porch = 23;  pc.video_timing.vsync_front_porch = 12;
   esp_lcd_panel_handle_t panel = nullptr;
-  if (esp_lcd_new_panel_dpi(bus, &pc, &panel) != ESP_OK) return false;
+  if (esp_err_t e = esp_lcd_new_panel_dpi(bus, &pc, &panel)) return why("DPI panel (frame buffer in PSRAM)", e);
   static const uint8_t init[][2] = { { 0xB2, 0x10 }, { 0x80, 0x8B }, { 0x81, 0x78 }, { 0x82, 0x84 }, { 0x83, 0x88 },
                                      { 0x84, 0xA8 }, { 0x85, 0xE3 }, { 0x86, 0x88 } };   // EK79007, 2 lanes
   for (auto & c : init) esp_lcd_panel_io_tx_param(io, c[0], &c[1], 1);
   esp_lcd_panel_io_tx_param(io, 0x11, nullptr, 0); delay(120);                       // sleep out
-  if (esp_lcd_panel_init(panel) != ESP_OK) return false;
+  if (esp_err_t e = esp_lcd_panel_init(panel)) return why("panel init", e);
   void * f = nullptr;
-  if (esp_lcd_dpi_panel_get_frame_buffer(panel, 1, &f) != ESP_OK || !f) return false;
+  if (esp_lcd_dpi_panel_get_frame_buffer(panel, 1, &f) != ESP_OK || !f) return why("frame buffer", ESP_FAIL);
   fb = (uint16_t *)f;
   for (int i = 0; i < W * H; ++i) fb[i] = 0;
   esp_cache_msync(fb, W * H * 2, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
@@ -165,9 +170,15 @@ inline void mirror(const uint8_t * buf)
 }
 
 // ---- text and buttons, drawn with U8g2's fonts (each piece is drawn in a 128x64 scratch picture, then copied)
+// (its own picture memory: u8g2_Setup_..._f would share one static buffer with the screen's U8G2_P4)
 class TextPad : public U8G2 {
 public:
-  TextPad() : U8G2() { u8g2_Setup_ssd1306_i2c_128x64_noname_f(&u8g2, U8G2_R0, u8x8_byte_empty, u8x8_dummy_cb); begin(); setFontMode(1); }
+  uint8_t mem[1024];
+  TextPad() : U8G2() {
+    u8g2_SetupDisplay(&u8g2, u8x8_d_ssd1306_128x64_noname, u8x8_cad_ssd13xx_fast_i2c, u8x8_byte_empty, u8x8_dummy_cb);
+    u8g2_SetupBuffer(&u8g2, mem, 8, u8g2_ll_hvline_vertical_top_lsb, U8G2_R0);
+    setFontMode(1);
+  }
 };
 inline TextPad & pad() { static TextPad p; return p; }
 inline int textW(const char * t, const uint8_t * font, int scale = 1) { pad().setFont(font); return pad().getUTF8Width(t) * scale; }

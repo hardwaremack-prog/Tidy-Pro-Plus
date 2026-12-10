@@ -227,8 +227,12 @@ static void act(int id) {
 
 void p4UiBegin() {
   for (int i = 0; i < 8; i++) bm[i] = { 30 + i * 122, PY + 108, 112, 98 };
-  spkBegin();
+  Serial.println("[shelf] touch buttons: drawing");
   drawMain();
+  Serial.println("[shelf] touch buttons: up; starting the speaker");
+  // the speaker starts on its own task: if the codec doesn't answer, the screen and the rest carry on
+  xTaskCreatePinnedToCore([](void *) { spkBegin(); Serial.printf("[shelf] %s\n", spkStatus().c_str()); vTaskDelete(nullptr); },
+                          "spkstart", 6144, nullptr, 2, nullptr, 1);
 }
 
 // Called every few ms from the button code. True while a finger that went down on the screen pages

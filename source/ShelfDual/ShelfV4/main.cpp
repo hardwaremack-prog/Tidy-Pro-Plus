@@ -62,6 +62,7 @@ SPIClass sdSPI(FSPI);              // XIAO: the LoRa radio uses this bus too (co
 static SPIClass sdSPI(FSPI);
 #endif
 #if defined(SHELF_P4)
+SET_LOOP_TASK_STACK_SIZE(16 * 1024);              // (the touch buttons draw from the loop task)
 #include "p4_lcd.h"                                // the 7" panel shows this 128x64 picture 5x bigger, with touch buttons
 void p4UiBegin(); bool p4UiTick();                 // p4_touchui.cpp
 static U8G2_P4 oled;
@@ -137,8 +138,9 @@ static bool tryVext(int pin, int level) {
 static void powerOLED() {
 #if defined(SHELF_P4)
   p4lcd::setArea(24, 24, 5);        // the pages top left; touch buttons and the music player round them
+  Serial.println("[shelf] 7-inch screen: starting");
   oledOK = p4lcd::begin();          // the 7" panel (MIPI-DSI) and its touch screen
-  p4lcd::touchBegin();
+  Serial.printf("[shelf] touch screen %s\n", p4lcd::touchBegin() ? "found" : "not found");
   Serial.printf("[shelf] 7-inch screen %s\n", oledOK ? "on" : "didn't start");
   if (oledOK) oled.begin();
   return;

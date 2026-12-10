@@ -385,15 +385,15 @@ bool spkBegin() {
     s_waveSoft[i] = (sinf(a) + 0.12f * sinf(3 * a)) / 1.08f;
   }
   s_i2s.setPins(PIN_BCLK, PIN_LRCK, PIN_DOUT, -1, PIN_MCLK);
-  if (!s_i2s.begin(I2S_MODE_STD, 44100, I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO)) { s_err = "I2S didn't start"; return false; }
+  if (!s_i2s.begin(I2S_MODE_STD, 44100, I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO)) { s_err = "I2S didn't start"; s_changed++; return false; }
   {
     p4lcd::I2CGuard g;
     s_codec = es8311_create(0, ES8311_ADDRRES_0);
-    if (!s_codec) { s_err = "no ES8311 codec"; return false; }
+    if (!s_codec) { s_err = "no ES8311 codec"; s_changed++; return false; }
     es8311_clock_config_t ck = {};
     ck.mclk_inverted = false; ck.sclk_inverted = false; ck.mclk_from_mclk_pin = true;
     ck.mclk_frequency = 44100 * 256; ck.sample_frequency = 44100;
-    if (es8311_init(s_codec, &ck, ES8311_RESOLUTION_16, ES8311_RESOLUTION_16) != ESP_OK) { s_err = "the ES8311 codec didn't answer"; s_codec = nullptr; return false; }
+    if (es8311_init(s_codec, &ck, ES8311_RESOLUTION_16, ES8311_RESOLUTION_16) != ESP_OK) { s_err = "the ES8311 codec didn't answer"; s_codec = nullptr; s_changed++; return false; }
     es8311_sample_frequency_config(s_codec, ck.mclk_frequency, ck.sample_frequency);
     es8311_microphone_config(s_codec, false);
   }
@@ -402,7 +402,7 @@ bool spkBegin() {
   codecVolume();
   synthReset();
   xTaskCreatePinnedToCore(playerTask, "speaker", 8192, nullptr, 5, nullptr, 1);
-  s_ok = true; s_err = "";
+  s_ok = true; s_err = ""; s_changed++;
   Serial.println("[speaker] ES8311 ready, amplifier on GPIO 53");
   return true;
 }
