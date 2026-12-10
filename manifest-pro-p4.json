@@ -4,7 +4,7 @@
   "tidyos": {
     "version": "3.6.9",
     "app": "firmware/tidyos-pro-p4-full.bin",
-    "size": 3777200,
-    "sha256": "42a9522570f0cb958c012b44d73bb866f74da6bed3660e7ce397aeb2940ac0c5"
+    "size": 3785408,
+    "sha256": "875b6fd91d59bd6f15aa3a5ad4c3ad6e5ee128181f9ac1bf5332d15be2b3b1a1"
   }
 }
