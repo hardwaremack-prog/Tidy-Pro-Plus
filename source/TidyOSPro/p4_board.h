@@ -21,6 +21,8 @@ void p4BoardBegin();                 // touch, USB host and the speaker (the scr
 bool p4ScreenOk();                   // the panel answered and is showing the desktop
 void p4Backlight(int pct);           // 0..100
 int  p4BacklightPct();
+int  p4ScreenFit();                  // 0 sharp (640x480, centred), 1 stretched to 800x600, smoothed
+void p4SetScreenFit(int fit);
 
 // input
 bool p4TouchOk();

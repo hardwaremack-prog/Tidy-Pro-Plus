@@ -34,7 +34,16 @@ static std::mutex s_i2cMx;            // the touch controller and the codec shar
 // EK79007, 1024 x 600, 2 MIPI-DSI lanes at 1 Gbps, 52 MHz pixel clock (Waveshare's settings for this panel).
 static const int LCD_W = 1024, LCD_H = 600;
 static const int PIN_LCD_RST = 33, PIN_LCD_BL = 32;     // backlight: active low, PWM
-static const int OUT_W = 800, OUT_H = 600, OUT_X = (LCD_W - OUT_W) / 2;   // the desktop, scaled 1.25x, centred
+// Where the 640x480 desktop sits on the 1024x600 panel (Switches > 7" screen):
+//   0 sharp:     pixel for pixel, centred, with a dark border (crisp text, the default)
+//   1 stretched: 1.25x to 800x600, filling the height, smoothed so strokes stay even
+static volatile int s_fit = 0;
+static volatile int s_outX = (LCD_W - SCREEN_W) / 2, s_outY = (LCD_H - SCREEN_H) / 2, s_outW = SCREEN_W, s_outH = SCREEN_H;
+static void fitGeometry(int fit)
+{
+  if (fit == 1) { s_outW = 800; s_outH = 600; } else { s_outW = SCREEN_W; s_outH = SCREEN_H; }
+  s_outX = (LCD_W - s_outW) / 2; s_outY = (LCD_H - s_outH) / 2;
+}
 
 static esp_lcd_panel_handle_t s_panel = nullptr;
 static uint16_t * s_fb = nullptr;     // the panel's frame buffer (PSRAM, RGB565)
@@ -142,52 +151,97 @@ static void unpackRow(const uint8_t * src, int y, uint16_t * o, int mode, int mx
 }
 
 // Copies the desktop to the panel ~30 times a second: only the rows that changed (and the pointer's rows).
+static inline uint16_t mix565(uint16_t a, uint16_t b, int w)    // w/256 of b
+{
+  if (a == b || w == 0) return a;
+  int r = ((a >> 11) * (256 - w) + (b >> 11) * w) >> 8;
+  int g = (((a >> 5) & 63) * (256 - w) + ((b >> 5) & 63) * w) >> 8;
+  int bl = ((a & 31) * (256 - w) + (b & 31) * w) >> 8;
+  return (uint16_t)(r << 11 | g << 5 | bl);
+}
+
+// Copies the desktop to the panel ~30 times a second: only the rows that changed (and the pointer's rows).
 static void screenTask(void *)
 {
-  static int xmap[OUT_W];
-  for (int i = 0; i < OUT_W; ++i) xmap[i] = i * SCREEN_W / OUT_W;
   const int rowBytes = SCREEN_W * 3 / 8;                     // the biggest packed row (8 colours)
   uint8_t * shadow = (uint8_t *)heap_caps_calloc(SCREEN_H, rowBytes, MALLOC_CAP_SPIRAM);
-  uint16_t * line = (uint16_t *)heap_caps_malloc(SCREEN_W * 2, MALLOC_CAP_INTERNAL);
-  uint16_t * scaled = (uint16_t *)heap_caps_malloc(OUT_W * 2, MALLOC_CAP_INTERNAL);
-  if (!shadow || !line || !scaled) { Serial.println("[Screen] no memory for the copy task"); vTaskDelete(nullptr); return; }
+  uint16_t * full = (uint16_t *)heap_caps_malloc((size_t)SCREEN_W * SCREEN_H * 2, MALLOC_CAP_SPIRAM);   // the desktop, unpacked
+  uint16_t * out = (uint16_t *)heap_caps_malloc(800 * 2, MALLOC_CAP_INTERNAL);
+  uint8_t * dirty = (uint8_t *)heap_caps_malloc(SCREEN_H, MALLOC_CAP_INTERNAL);
+  if (!shadow || !full || !out || !dirty) { Serial.println("[Screen] no memory for the copy task"); vTaskDelete(nullptr); return; }
+  // stretched: output pixel i comes from source i*0.8 (two neighbours and a weight)
+  static uint16_t sx0[800]; static uint8_t sw[800];
+  for (int i = 0; i < 800; ++i) { int f = i * 4 * 256 / 5; sx0[i] = f >> 8; sw[i] = f & 255; if (sx0[i] >= SCREEN_W - 1) { sx0[i] = SCREEN_W - 2; sw[i] = 255; } }
   uint32_t seenPal = 0;
-  int lastMx = -100, lastMy = -100, lastMode = 0;
+  int lastMy = -100, lastMode = 0, lastFit = -1;
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(33));
     if (!s_scrOn || !s_palSet || s_calActive) continue;
-    const int mode = s_mode, mx = s_mouseX, my = s_mouseY;
+    const int mode = s_mode, mx = s_mouseX, my = s_mouseY, fit = s_fit;
     const int bytes = mode == 8 ? SCREEN_W * 3 / 8 : mode == 4 ? SCREEN_W / 4 : SCREEN_W / 8;
-    const bool all = seenPal != s_palGen || mode != lastMode;
-    seenPal = s_palGen; lastMode = mode;
+    bool all = seenPal != s_palGen || mode != lastMode || fit != lastFit;
+    if (fit != lastFit) {                                    // new layout: clear the border
+      memset(s_fb, 0, LCD_W * LCD_H * 2);
+      esp_cache_msync(s_fb, LCD_W * LCD_H * 2, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+    }
+    seenPal = s_palGen; lastMode = mode; lastFit = fit;
+    const int ox = s_outX, oy0 = s_outY;
+    bool any = false;
     for (int y = 0; y < SCREEN_H; ++y) {
+      dirty[y] = 0;
       const uint8_t * src = fabgl::VGAPalettedController::sgetScanline(y);
       if (!src) continue;
       uint8_t * sh = shadow + (size_t)y * rowBytes;
       bool ptr = (y >= my && y < my + 19) || (y >= lastMy && y < lastMy + 19);
       if (!all && !ptr && !memcmp(sh, src, bytes)) continue;
       memcpy(sh, src, bytes);
-      unpackRow(src, y, line, mode, mx, my);
-      for (int i = 0; i < OUT_W; ++i) scaled[i] = line[xmap[i]];
-      // output rows whose source row is y (each source row is shown once or twice: 480 -> 600)
-      int o0 = (y * OUT_H + SCREEN_H - 1) / SCREEN_H, o1 = ((y + 1) * OUT_H + SCREEN_H - 1) / SCREEN_H;
-      for (int oy = o0; oy < o1 && oy < OUT_H; ++oy) {
-        uint16_t * d = s_fb + (size_t)oy * LCD_W + OUT_X;
-        memcpy(d, scaled, OUT_W * 2);
-        esp_cache_msync(d, OUT_W * 2, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+      unpackRow(src, y, full + (size_t)y * SCREEN_W, mode, mx, my);
+      dirty[y] = 1; any = true;
+    }
+    lastMy = my;
+    if (!any) continue;
+    if (fit == 0) {                                          // sharp: row for row
+      for (int y = 0; y < SCREEN_H; ++y) if (dirty[y]) {
+        uint16_t * d = s_fb + (size_t)(oy0 + y) * LCD_W + ox;
+        memcpy(d, full + (size_t)y * SCREEN_W, SCREEN_W * 2);
+        esp_cache_msync(d, SCREEN_W * 2, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+      }
+    } else {                                                 // stretched + smoothed: each output row blends 2 source rows
+      for (int o = 0; o < 600; ++o) {
+        int f = o * 4 * 256 / 5, y0 = f >> 8, wy = f & 255;
+        int y1 = y0 + 1 < SCREEN_H ? y0 + 1 : y0;
+        if (!dirty[y0] && !(wy && dirty[y1])) continue;
+        const uint16_t * a = full + (size_t)y0 * SCREEN_W, * b = full + (size_t)y1 * SCREEN_W;
+        for (int i = 0; i < 800; ++i) {
+          int x = sx0[i];
+          uint16_t top = mix565(a[x], a[x + 1], sw[i]);
+          out[i] = wy ? mix565(top, mix565(b[x], b[x + 1], sw[i]), wy) : top;
+        }
+        uint16_t * d = s_fb + (size_t)(oy0 + o) * LCD_W + ox;
+        memcpy(d, out, 800 * 2);
+        esp_cache_msync(d, 800 * 2, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
       }
     }
-    lastMx = mx; lastMy = my;
-    (void)lastMx;
   }
+}
+
+int p4ScreenFit() { return s_fit; }
+void p4SetScreenFit(int fit)
+{
+  fit = fit == 1 ? 1 : 0;
+  fitGeometry(fit);
+  s_fit = fit;
+  prefPut("fit", fit);
 }
 
 // ---- the monitor hooks (core.h): the same calls the XIAO's VGA output answers
 void vgaS3SetOn(bool on)
 {
   if (on && !s_scrOk) {
+    s_fit = prefInt("fit", 0) == 1 ? 1 : 0;
+    fitGeometry(s_fit);
     s_scrOk = panelStart();
-    Serial.printf("[Screen] 7-inch panel %s\n", s_scrOk ? "on (1024x600, desktop scaled to 800x600)" : "did not start");
+    Serial.printf("[Screen] 7-inch panel %s%s\n", s_scrOk ? "on, desktop " : "did not start", s_scrOk ? (s_fit ? "stretched to 800x600 (smoothed)" : "640x480 sharp, centred") : "");
     if (s_scrOk && !s_scrTask) xTaskCreatePinnedToCore(screenTask, "lcd", 6144, nullptr, 2, &s_scrTask, 0);
   }
   s_scrOn = on && s_scrOk;
@@ -383,8 +437,8 @@ static void touchTask(void *)
     if (n > 0) {
       int tx, ty;
       touchMap(b[2] | b[3] << 8, b[4] | b[5] << 8, tx, ty);   // first point (after its track id)
-      x = (tx - OUT_X) * SCREEN_W / OUT_W;
-      y = ty * SCREEN_H / OUT_H;
+      x = (tx - s_outX) * SCREEN_W / s_outW;
+      y = (ty - s_outY) * SCREEN_H / s_outH;
       x = x < 0 ? 0 : x >= SCREEN_W ? SCREEN_W - 1 : x;
       y = y < 0 ? 0 : y >= SCREEN_H ? SCREEN_H - 1 : y;
     }

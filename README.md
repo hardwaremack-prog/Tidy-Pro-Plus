@@ -21,8 +21,9 @@ Install it from the **ESP32-P4 7" touch** card on the flasher page (plug into th
 with The Shelf, or TidyOS Pro only. The boot menu shows on the 7" screen; **tap** TidyOS Pro or The Shelf (or wait 5 s for
 the last one used). It's a much bigger chip than the S3 (RISC-V, 360 MHz, 32 MB of PSRAM), and TidyOS Pro uses what the board has:
 
-* **Its 7" 1024&times;600 IPS screen** (EK79007, MIPI-DSI). The 640&times;480 desktop is scaled to 800&times;600 in the middle,
-  the same picture the browser gets (both work at once). Only changed rows are copied, about 30 times a second.
+* **Its 7" 1024&times;600 IPS screen** (EK79007, MIPI-DSI). The 640&times;480 desktop shows **sharp** (pixel for pixel, centred)
+  or **stretched** to 800&times;600 and smoothed (Switches &gt; 7" screen), the same picture the browser gets (both work at
+  once). Only changed rows are copied, about 30 times a second. Touch lines up after a 3-tap **Touch Setup** (first start).
 * **Touch** (GT911, 5 points): tap = click, drag = drag, **two fingers = right click**.
 * **USB keyboards and mice** in the two USB-A ports (the P4's USB 2.0 host, through the board's hub). Any keyboard or
   mouse works: they all speak the "boot" protocol it uses.

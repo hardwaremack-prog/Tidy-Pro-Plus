@@ -4115,7 +4115,9 @@ public:
   uiLabel  * sdInfo, * mem;
 
   SwitchesApp() : AppFrame("Switches", Point(110, 4), Size(420, 452), &inst) {
-#if defined(TIDYOS_XIAO)
+#if defined(TIDYOS_P4)
+    static const char * names[N] = { "SD card", "Wireless mesh", "7\" screen", "Touch screen", "OLED sleep", "CPU graph", "Desktop panel" };   // (no LED, OLED or GPS header)
+#elif defined(TIDYOS_XIAO)
     static const char * names[N] = { "SD card", "Wireless mesh", "VGA monitor", "OLED screen", "OLED sleep", "CPU graph", "Desktop panel" };   // (no LED or GPS header)
 #elif defined(TIDYOS_V3)
     static const char * names[N] = { "SD card", "Wireless mesh", "Status light", "OLED screen", "OLED sleep", "CPU graph", "Desktop panel" };   // (a V3 has no GPS header)
@@ -4162,7 +4164,9 @@ public:
       settingsSave();
       comsSetOn(gSet.meshOn);
     } else if (i == 2) {
-#ifdef TIDYOS_XIAO
+#if defined(TIDYOS_P4)
+      p4SetScreenFit(p4ScreenFit() ? 0 : 1);
+#elif defined(TIDYOS_XIAO)
       gSet.vgaOn = !gSet.vgaOn;
       settingsSave();
       vgaS3SetOn(gSet.vgaOn);
@@ -4172,7 +4176,10 @@ public:
       ledSetOn(gSet.ledOn);
 #endif
     } else if (i == 3) {
-#if defined(TIDYOS_V3) || defined(TIDYOS_XIAO)
+#if defined(TIDYOS_P4)
+      p4TouchCalibrate();                        // (the targets come up on the screen)
+      return;
+#elif defined(TIDYOS_V3) || defined(TIDYOS_XIAO)
       gSet.oledOn = !gSet.oledOn;
 #else
       gSet.gpsOn = !gSet.gpsOn;
@@ -4217,14 +4224,20 @@ public:
     show(1, gSet.meshOn, "ON", "OFF");
     if (gSet.meshOn && !msgStarted()) set(note[1], "Starts once Wi-Fi is up (home or the TidyOS hotspot). Coms boards nearby.");
     else set(note[1], gSet.meshOn ? (rf::radioOk() && gSet.mesh900 ? "Talking with Coms boards nearby (2.4 GHz + 900 MHz LoRa)." : "Talking with Coms boards nearby (2.4 GHz). Uses a few KB.") : "Off: no Coms mesh. Shelf messages on Wi-Fi still work.");
-#ifdef TIDYOS_XIAO
+#if defined(TIDYOS_P4)
+    show(2, p4ScreenFit() == 0, "Sharp", "Stretched");
+    set(note[2], p4ScreenFit() == 0 ? "640x480 pixel for pixel, crisp text, dark border round it." : "Fills the screen's height (800x600), smoothed: bigger, slightly soft.");
+#elif defined(TIDYOS_XIAO)
     show(2, gSet.vgaOn, "ON", "OFF");
     set(note[2], gSet.vgaOn ? "640x480, 8 colours on D0-D3 + D6. Uses ~7 KB and a little CPU." : "Off: the desktop is only in the browser. D0-D3 + D6 left alone.");
 #else
     show(2, gSet.ledOn, "ON", "OFF");
     set(note[2], gSet.ledOn ? "Breathing = ready, flicker = SD card busy. Uses ~2 KB." : "Off: the white LED stays dark. Saves ~2 KB.");
 #endif
-#if defined(TIDYOS_V3) || defined(TIDYOS_XIAO)
+#if defined(TIDYOS_P4)
+    show(3, false, "", p4TouchOk() ? "Set up" : "Not found");
+    set(note[3], p4TouchOk() ? "Tap 3 targets so taps land under your finger (also the Touch Setup icon)." : "No touch controller answered at start-up.");
+#elif defined(TIDYOS_V3) || defined(TIDYOS_XIAO)
     show(3, gSet.oledOn, "ON", "OFF");
     set(note[3], gSet.oledOn ? "The board's own screen. Off saves ~10 KB (next start)." : "Off: the board's screen stays dark, ~10 KB saved (next start).");
 #else
@@ -4233,6 +4246,10 @@ public:
                  rf::gnssRunning() ? "GPS found on the header." : "No GPS found at start-up (or the SD card uses its pins).");
 #endif
     show(4, gSet.oledSleep, "ON", "OFF");
+#ifdef TIDYOS_P4
+    set(note[4], "No OLED on this board: nothing to do.");
+    if (0)
+#endif
     set(note[4], gSet.oledSleep ? "The board's screen goes off after 5 min (not while music plays). PRG wakes it." : "Off: the board's screen stays on (dims after 30 min).");
     show(5, gSet.cpuGraph, "ON", "OFF");
     set(note[5], gSet.cpuGraph ? "The last 40 s of CPU use, by the clock. Click it for Task Manager." : "Off: no CPU box by the clock.");
