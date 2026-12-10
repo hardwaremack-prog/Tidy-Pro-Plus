@@ -49,7 +49,7 @@ static esp_lcd_panel_handle_t s_panel = nullptr;
 static uint16_t * s_fb = nullptr;     // the panel's frame buffer (PSRAM, RGB565)
 static volatile bool s_scrOn = false, s_scrOk = false, s_palSet = false;
 static volatile int s_mode = 8, s_mouseX = SCREEN_W / 2, s_mouseY = SCREEN_H / 2;
-static uint16_t s_pal565[8];
+static uint16_t s_pal565[16];
 static volatile uint32_t s_palGen = 1;
 static int s_blPct = 100;
 static TaskHandle_t s_scrTask = nullptr;
@@ -127,7 +127,9 @@ static const char * const ARROW[19] = {
 // one 640-pixel row of the desktop, unpacked to RGB565, with the pointer on top
 static void unpackRow(const uint8_t * src, int y, uint16_t * o, int mode, int mx, int my)
 {
-  if (mode == 8) {
+  if (mode == 16) {
+    for (int x = 0; x < SCREEN_W; x += 2, ++src) { o[x] = s_pal565[*src >> 4]; o[x + 1] = s_pal565[*src & 15]; }   // pixel 0 in the high half
+  } else if (mode == 8) {
     for (int x = 0; x < SCREEN_W; x += 8, src += 3) {        // 8 pixels in 3 bytes, pixel 0 at bits 21-23
       uint32_t v = src[0] | src[1] << 8 | src[2] << 16;
       for (int p = 0; p < 8; ++p) o[x + p] = s_pal565[(v >> (21 - p * 3)) & 7];
@@ -250,7 +252,7 @@ void vgaS3SetOn(bool on)
 bool vgaS3On() { return s_scrOn; }
 void vgaS3Palette(const RGB888 * pal, int colors)
 {
-  for (int i = 0; i < 8; ++i) {
+  for (int i = 0; i < 16; ++i) {
     RGB888 c = i < colors ? pal[i] : RGB888(0, 0, 0);
     s_pal565[i] = (uint16_t)((c.R & 0xF8) << 8 | (c.G & 0xFC) << 3 | c.B >> 3);
   }

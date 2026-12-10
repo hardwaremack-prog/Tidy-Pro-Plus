@@ -347,6 +347,7 @@ std::string fmtMoney(double v)
 struct V8  : public VGA8Controller  { void lut() { updateRGB2PaletteLUT(); } };
 struct V2  : public VGA2Controller  { void lut() { updateRGB2PaletteLUT(); } };
 struct V4  : public VGA4Controller  { void lut() { updateRGB2PaletteLUT(); } };
+struct V16 : public VGA16Controller { void lut() { updateRGB2PaletteLUT(); } };
 
 RGB888 themePal(int i);
 static const RGB888 PAL[16] = {
@@ -359,6 +360,7 @@ static const RGB888 PAL[16] = {
 void themeSetup(BitmappedDisplayController * dc, int colors)
 {
   gColors = colors;
+  if (colors == 16) { auto c = (V16*)dc; for (int i = 0; i < 16; ++i) c->setPaletteItem(i, PAL[i]); c->lut(); }
   if (colors == 8)  { auto c = (V8*)dc;  for (int i = 0; i < 8; ++i)  c->setPaletteItem(i, PAL[i]); c->lut(); }
   if (colors == 4)  { auto c = (V4*)dc;  for (int i = 0; i < 4; ++i)  c->setPaletteItem(i, PAL[i]); c->lut(); }
   if (colors == 2)  { auto c = (V2*)dc;  for (int i = 0; i < 2; ++i)  c->setPaletteItem(i, PAL[i]); c->lut(); }
@@ -638,6 +640,11 @@ static const char * const ART_TOUCH[16] = {
   "..####.#.####...", "...#..###..#....", "...#...#...#....", "....#.....#.....", ".....#####......", ".......#........",
   "................", "................", "................", "................" };
 static void openTouchSetup() { p4TouchCalibrate(); }
+void openBuilder();     // apps.cpp (builder_app.h): make your own apps, the Visual Basic way
+static const char * const ART_BUILDER[16] = {
+  "................", ".##############.", ".#aaaaaaaaaa#a#.", ".##############.", ".#wwwwwwwwwwww#.", ".#w########www#.",
+  ".#w#wwwwww#www#.", ".#w########www#.", ".#wwwwwwwwwwww#.", ".#ww#######www#.", ".#ww#ggggg#www#.", ".#ww#######www#.",
+  ".#wwwwwwwwwwww#.", ".##############.", "................", "................" };
 #endif
 
 static const char * const ART_SHOT[16] = {
@@ -804,7 +811,7 @@ static int appNeedKB(const char * label)
 {
   static const struct { const char * n; int kb; } T_[] = {
     { "Task Manager", 18 }, { "Files", 14 }, { "Neat", 22 }, { "Tidy", 20 }, { "Doodle", 18 }, { "Browser", 30 },
-    { "Rugged", 18 }, { "Pictures", 24 }, { "Music", 14 }, { "Nic Sweep", 12 }, { "Screenshot", 6 }, { "Clock", 10 }, { "Latch", 24 }, { "HTML Games", 8 }, { "HTML Programs", 8 }, { "Git-Store", 12 }, { "Settings", 16 }, { "Messages", 16 }, { "Ping", 14 }, { "Games", 6 }, { "Steady", 14 }, { "RF Sweep", 16 }, { "Meter Traffic", 14 }, { "Site Survey", 16 }, { "RF Exposure", 10 }, { "Band Watch", 22 }, { "Test Signal", 8 }, { "GPS", 10 }, { "Clone", 10 }, { "Wi-Fi Scan", 10 }, { "The Shelf", 1 }, { "Speaker", 6 }, { "Touch Setup", 2 },
+    { "Rugged", 18 }, { "Pictures", 24 }, { "Music", 14 }, { "Nic Sweep", 12 }, { "Screenshot", 6 }, { "Clock", 10 }, { "Latch", 24 }, { "HTML Games", 8 }, { "HTML Programs", 8 }, { "Git-Store", 12 }, { "Settings", 16 }, { "Messages", 16 }, { "Ping", 14 }, { "Games", 6 }, { "Steady", 14 }, { "RF Sweep", 16 }, { "Meter Traffic", 14 }, { "Site Survey", 16 }, { "RF Exposure", 10 }, { "Band Watch", 22 }, { "Test Signal", 8 }, { "GPS", 10 }, { "Clone", 10 }, { "Wi-Fi Scan", 10 }, { "The Shelf", 1 }, { "Speaker", 6 }, { "Touch Setup", 2 }, { "Builder", 40 },
   };
   for (auto & e : T_) if (!strcmp(e.n, label)) return e.kb;
   return 10;
@@ -836,6 +843,7 @@ static const DeskIcon ALL_ICONS[] = {
 #ifdef TIDYOS_P4
   { "Speaker",    ART_SPEAKER, nullptr, openSpeaker, 34 },
   { "Touch Setup", ART_TOUCH, nullptr, openTouchSetup, 35 },
+  { "Builder",    ART_BUILDER, nullptr, openBuilder, 36 },
 #endif
   { "Clone",      ART_CLONE, nullptr, openClone, 5 },
   { "Wi-Fi Scan", nullptr,   "WiFi",  openWifiScan, 6 },
@@ -1531,6 +1539,10 @@ static void startDisplay()
   int got = 0;
   // 8 colours only when it still leaves plenty for Wi-Fi and apps (asked for explicitly = smaller margin)
   if (want == 2) { dc = tryMode<V2>(640 * 480 / 8, 0); got = 2; }      // black & white: half the screen memory
+#ifdef TIDYOS_P4
+  if (want == 0) want = 16;                                              // the P4: 32 MB of PSRAM, so 16 colours
+  if (!dc && want >= 16) { dc = tryMode<V16>(640 * 480 / 2, 0); got = 16; }
+#endif
   if (!dc && (want == 0 || want >= 8))  { dc = tryMode<V8>(640 * 480 * 3 / 8, want >= 8 ? 60000 : 100000); got = 8; }
   if (!dc)                              { dc = tryMode<V4>(640 * 480 / 4);     got = 4; }
   if (!dc) {

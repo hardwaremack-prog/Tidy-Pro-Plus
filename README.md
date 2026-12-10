@@ -34,6 +34,22 @@ the last one used). It's a much bigger chip than the S3 (RISC-V, 360 MHz, 32 MB 
 * Left out: the 900 MHz field tools and GPS (no radio on this board), Bluetooth, the Shelf's ESP-NOW messages (Shelf
   messages still go over Wi-Fi). Deep Sleep turns the screen off and wakes with the **RST** button.
 
+**16 colours on the P4**: with 32 MB of PSRAM, TidyOS Pro there runs its 640&times;480 desktop in 16 colours (FabGL's
+`VGA16Controller`, 4 bits a pixel) instead of 8, so photos, Doodle and the Builder's picture boxes get twice the colours.
+Settings &gt; Colours still offers 8, 4 and black &amp; white. The browser view gets the 16-colour rows too (a 320-byte row is sent
+in 2-byte steps, so its place and length still fit in a byte).
+
+**Builder** (P4, `builder_app.h`): make your own apps the Visual Basic way. Put buttons, labels, text boxes, check boxes,
+list boxes, picture boxes and timers on a form (drag to move, drag the corner to resize, properties on the right),
+double-click one to write its event in BASIC (`Sub Command1_Click()` ... `End Sub`), press **Run** (F5) and the form comes
+up as a real window. The BASIC is a small Visual Basic: Dim (and arrays), Const, If / ElseIf / Else / End If and one-line If,
+For / Next, Do / Loop, While / Wend, Select Case, Sub, Function, Exit, End, MsgBox, InputBox, the usual text and maths
+functions, RGB / QBColor, Debug.Print (to the Output list), and properties and methods such as `Label1.Caption`,
+`Text1.Text`, `Check1.Value`, `List1.AddItem`, `Timer1.Interval`, and `Picture1.PSet / Line (x1, y1)-(x2, y2), c, BF /
+Circle / Print / Cls` with `FillStyle` and `FillColor`. Picture boxes get `MouseDown / MouseMove / MouseUp (Button, Shift, X, Y)`.
+An endless loop is stopped after 8 seconds, and errors name the line. Apps save as `.tvb` text files; **Demo** loads an
+example (a counter, a list, finger drawing and a bouncing ball).
+
 **The Shelf on the P4** (`-DSHELF_P4`): its usual 128&times;64 screen pages, drawn in memory and shown 5&times; bigger at the top
 left of the 7" panel (`p4_lcd.h`, also used by the boot menu, which shows them 7&times;), with touch buttons beside them
 (`p4_touchui.cpp`): **Next page**, **Hold page / Turn pages**, **Web address** and **Screen off**; a tap on the pages

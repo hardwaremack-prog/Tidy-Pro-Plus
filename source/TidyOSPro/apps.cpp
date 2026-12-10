@@ -568,6 +568,9 @@ void openSpeaker()
   SpeakerApp::inst->open();
 }
 #endif
+#ifdef TIDYOS_P4
+#include "builder_app.h"            // Builder: make your own apps, the Visual Basic way
+#endif
 
 // ====================================================================== Neat Lite (text editor)
 
@@ -2318,7 +2321,11 @@ public:
     dstCb->setChecked(gSet.dst);
     label("Daylight saving", cx + 208, y + 22, 110, 18);
     colorsBtn = button("", cx + 330, y + 19, 256);
+#ifdef TIDYOS_P4
+    colorsBtn->onClick = [this]() { colors = colors == 0 ? 16 : colors == 16 ? 8 : colors == 8 ? 4 : colors == 4 ? 2 : 0; showColors(); };   // Auto (16) -> 16 -> 8 -> 4 -> black & white
+#else
     colorsBtn->onClick = [this]() { colors = colors == 0 ? 4 : colors == 4 ? 8 : colors == 8 ? 2 : 0; showColors(); };   // Auto -> 4 -> 8 -> black & white
+#endif
     showColors();
 
     y += 50;
@@ -3487,7 +3494,7 @@ public:
     l.push_back("MEMORY (RAM)");
     size_t tot = heap_caps_get_total_size(MALLOC_CAP_8BIT), fr = ramFree();
     snprintf(b, sizeof(b), "  %s  %s used of %s", bar(tot ? (double)(tot - fr) / tot : 0).c_str(), kb(tot - fr).c_str(), kb(tot).c_str()); l.push_back(b);
-    int fb = gColors == 8 ? 640 * 480 * 3 / 8 : gColors == 2 ? 640 * 480 / 8 : 640 * 480 / 4;
+    int fb = gColors == 16 ? 640 * 480 / 2 : gColors == 8 ? 640 * 480 * 3 / 8 : gColors == 2 ? 640 * 480 / 8 : 640 * 480 / 4;
     snprintf(b, sizeof(b), "  Screen      %s  (640x480, %d colours)", kb(fb).c_str(), gColors); l.push_back(b);
     snprintf(b, sizeof(b), "  Free        %s   biggest piece %s   lowest ever %s", kb(fr).c_str(), kb(ramBiggest()).c_str(), kb(ramLowest()).c_str()); l.push_back(b);
     snprintf(b, sizeof(b), "  DMA-able    %s free", kb(heap_caps_get_free_size(MALLOC_CAP_DMA)).c_str()); l.push_back(b);

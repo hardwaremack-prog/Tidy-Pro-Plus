@@ -79,7 +79,7 @@ canvas{background:#00aaaa;touch-action:none;outline:none;cursor:default}
 <script>var MP=8081;
 var c=document.getElementById('c'),g=c.getContext('2d'),o=document.createElement('canvas');o.width=640;o.height=480;window.tidyScreen=o;
 var og=o.getContext('2d'),img=og.createImageData(640,480),px=new Uint32Array(img.data.buffer),ZK=1;
-var openAt=0,flap=0,lostAt=0,home=null,ws=null,bpp=2,pal=new Uint32Array(8),dirty=false,rx=0,kicked=false,down={},mx=-1,my=-1,mb=0,mDirty=false;
+var openAt=0,flap=0,lostAt=0,home=null,ws=null,bpp=2,pal=new Uint32Array(16),dirty=false,rx=0,kicked=false,down={},mx=-1,my=-1,mb=0,mDirty=false;
 var msg=document.getElementById('msg'),mt=document.getElementById('mt'),btn=document.getElementById('mb'),st=document.getElementById('st'),kb=document.getElementById('kb');
 function show(t,b){mt.textContent=t;btn.style.display=b?'':'none';msg.style.display=t?'flex':'none';}
 // sizing: whole device pixels when that fills most of the window (every pixel the same size = crisp text),
@@ -115,17 +115,19 @@ function connect(){
  ws.onopen=function(){lostAt=0;openAt=Date.now();lastRx=Date.now();show('');st.textContent='Connected';c.focus();var t=Math.floor(Date.now()/1000);send([6,t&255,t>>8&255,t>>16&255,t>>>24]);wxAt=0;fcAt=0;ctAt=0;nwAt=0;skAt=0;setTimeout(function(){weather();fieldWx();cityTemps();news();},300);setTimeout(stocks,2500);};   // all at once, as soon as the screen is up
  ws.onmessage=function(e){var d=new Uint8Array(e.data);rx+=d.length;lastRx=Date.now();
   if(d[0]==1){bpp=d[1];for(var i=0;i<d[2];i++)pal[i]=0xff000000|d[5+i*3]<<16|d[4+i*3]<<8|d[3+i*3];}
-  else if(d[0]==2){var y=d[1]|d[2]<<8,n=d[3],o=4,rb=bpp==1?80:bpp==2?160:240;
+  else if(d[0]==2){var y=d[1]|d[2]<<8,n=d[3],o=4,rb=bpp==1?80:bpp==2?160:bpp==4?320:240;
    for(var r=0;r<n;r++,y++,o+=rb){var p=y*640;
     if(bpp==1){for(var x=0;x<80;x++){var b=d[o+x];for(var i=7;i>=0;i--)px[p++]=pal[b>>i&1];}}
     else if(bpp==2){for(var x=0;x<160;x++){var b=d[o+x];px[p++]=pal[b>>6];px[p++]=pal[b>>4&3];px[p++]=pal[b>>2&3];px[p++]=pal[b&3];}}
+    else if(bpp==4){for(var x=0;x<320;x++){var b=d[o+x];px[p++]=pal[b>>4];px[p++]=pal[b&15];}}
     else{for(var k=0;k<80;k++){var q=o+k*3,v=d[q]|d[q+1]<<8|d[q+2]<<16;for(var i=0;i<8;i++)px[p++]=pal[v>>(21-3*i)&7];}}}
    dirty=true;}
   else if(d[0]==3&&d.length==1){kicked=true;show('TidyOS was opened in another browser.',true);}   // (before the row pieces, which also start with 3: this one was never seen, so two pages took turns)
   else if(d[0]==3){var cnt=d[1]|d[2]<<8,o=3;
-   for(var sg=0;sg<cnt;sg++){var y=d[o]|d[o+1]<<8,a=d[o+2],len=d[o+3];o+=4;var oe=o+len;
+   for(var sg=0;sg<cnt;sg++){var y=d[o]|d[o+1]<<8,a=d[o+2],len=d[o+3];if(bpp==4)len*=2;o+=4;var oe=o+len;
     if(bpp==1){var p=y*640+a*8;for(;o<oe;o++){var b=d[o];for(var i=7;i>=0;i--)px[p++]=pal[b>>i&1];}}
     else if(bpp==2){var p=y*640+a*4;for(;o<oe;o++){var b=d[o];px[p++]=pal[b>>6];px[p++]=pal[b>>4&3];px[p++]=pal[b>>2&3];px[p++]=pal[b&3];}}
+    else if(bpp==4){var p=y*640+a*4;for(;o<oe;o++){var b=d[o];px[p++]=pal[b>>4];px[p++]=pal[b&15];}}
     else{var p=y*640+a/3*8;for(;o<oe;o+=3){var v=d[o]|d[o+1]<<8|d[o+2]<<16;for(var i=0;i<8;i++)px[p++]=pal[v>>(21-3*i)&7];}}}
    dirty=true;}
   else if(d[0]==8){var t=new TextDecoder().decode(d.subarray(1)).split('\n');ver=t[0];upBase=parseInt(t[1])||0;upAt=Date.now();if(t[2]){try{localStorage.tidyHost=t[2];}catch(e){}}goStop();}
@@ -771,9 +773,9 @@ static bool flushOut(WiFiClient & c)
 
 static void sendPalette(WiFiClient & c)
 {
-  uint8_t m[3 + 8 * 3];
+  uint8_t m[3 + 16 * 3];
   int n = gColors;
-  m[0] = 1; m[1] = gColors == 8 ? 3 : gColors == 2 ? 1 : 2; m[2] = n;
+  m[0] = 1; m[1] = gColors == 16 ? 4 : gColors == 8 ? 3 : gColors == 2 ? 1 : 2; m[2] = n;
   for (int i = 0; i < n; ++i) { RGB888 p = themePal(i); m[3 + i * 3] = p.R; m[4 + i * 3] = p.G; m[5 + i * 3] = p.B; }
   wsSend(c, m, 3 + n * 3);
 }
@@ -805,13 +807,14 @@ static int s_scanY = 0;
 static size_t queueChanges()
 {
   if (outPending()) return 0;
-  const int rb = gColors == 8 ? 240 : gColors == 2 ? 80 : 160;
+  const int rb = gColors == 16 ? 320 : gColors == 8 ? 240 : gColors == 2 ? 80 : 160;
+  const int u = gColors == 16 ? 2 : 1;             // 16 colours: places and lengths count 2-byte steps (a row is 320 bytes)
   // What the browser has: a copy of every row (PSRAM), so only the changed part of a row is sent. A board
   // without PSRAM (the V3) can't spare that much, so it keeps a fingerprint of each row instead and sends
   // a changed row whole.
   static uint32_t * s_rowHash = nullptr;
   if (!s_prev && !s_rowHash) {
-    s_prev = (uint8_t *)heap_caps_malloc(SCREEN_H * 240, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    s_prev = (uint8_t *)heap_caps_malloc(SCREEN_H * 320, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!s_prev) s_rowHash = (uint32_t *)calloc(SCREEN_H, sizeof(uint32_t));
     if (!s_prev && !s_rowHash) return 0;
     memset(s_rowOk, 0, sizeof(s_rowOk));
@@ -819,7 +822,7 @@ static size_t queueChanges()
   const size_t cap = sizeof(s_ob) - 4;
   uint8_t * pay = s_ob + 4;
   size_t pl = 3; int cnt = 0, lastY = -1;
-  static uint8_t tmp[240];
+  static uint8_t tmp[320];
   for (int k = 0; k < SCREEN_H; ++k) {
     int y = (s_scanY + k) % SCREEN_H;
     const uint8_t * live = (const uint8_t *)fabgl::VGAPalettedController::sgetScanline(y);
@@ -831,13 +834,13 @@ static size_t queueChanges()
       memcpy(tmp, live, rb);
       h = 2166136261u;
       for (int i = 0; i < rb; ++i) h = (h ^ tmp[i]) * 16777619u;   // (of what's actually sent)
-      pay[pl++] = y & 255; pay[pl++] = y >> 8; pay[pl++] = 0; pay[pl++] = (uint8_t)rb;
+      pay[pl++] = y & 255; pay[pl++] = y >> 8; pay[pl++] = 0; pay[pl++] = (uint8_t)(rb / u);
       memcpy(pay + pl, tmp, rb); pl += rb;
       s_rowHash[y] = h; s_rowOk[y] = true;
       ++cnt; lastY = y;
       continue;
     }
-    uint8_t * prev = s_prev + y * 240;
+    uint8_t * prev = s_prev + y * 320;
     if (s_rowOk[y] && !memcmp(live, prev, rb)) continue;
     // copy first, then compare the copy: the other core may be drawing into this row right now, and the
     // browser must be known to have exactly what was sent
@@ -848,10 +851,11 @@ static size_t queueChanges()
       if (a == rb) continue;                       // (it changed back while being copied)
       while (b > a && tmp[b] == prev[b]) --b;
       if (gColors == 8) { a = a / 3 * 3; b = b / 3 * 3 + 2; }   // 8 colours: 3 bytes hold 8 pixels
+      if (u == 2) { a &= ~1; b |= 1; }
     }
     int len = b - a + 1;
     if (pl + 4 + len > cap) break;                 // full: the rest next time
-    pay[pl++] = y & 255; pay[pl++] = y >> 8; pay[pl++] = (uint8_t)a; pay[pl++] = (uint8_t)len;
+    pay[pl++] = y & 255; pay[pl++] = y >> 8; pay[pl++] = (uint8_t)(a / u); pay[pl++] = (uint8_t)(len / u);
     memcpy(pay + pl, tmp + a, len); pl += len;
     memcpy(prev + a, tmp + a, len);
     s_rowOk[y] = true;
