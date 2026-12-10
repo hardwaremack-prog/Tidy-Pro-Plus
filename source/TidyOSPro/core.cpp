@@ -2363,7 +2363,11 @@ static void updStatus(const char * msg, int pct)  // update mode: the browser sc
   splash(msg, pct);
 }
 
+#ifdef TIDYOS_P4
+SET_LOOP_TASK_STACK_SIZE(48 * 1024);   // the P4 has room: Builder's BASIC and SQLite run in this task too
+#else
 SET_LOOP_TASK_STACK_SIZE(16 * 1024);   // the desktop and every app run in the loop task: 8 KB was the classic ESP32's size
+#endif
 
 void setup()
 {

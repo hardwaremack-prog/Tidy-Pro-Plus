@@ -12,6 +12,8 @@
 #
 # Needs: arduino-cli, esp32 core 2.0.17 (FabGL doesn't build on 3.x), and the libraries:
 #   libraries/FabGL      FabGL 1.0.9 with TidyOS's patches and the ESP32-S3 port (in this repo)
+#   libraries/Sqlite3Esp32  siara-cc/esp32_arduino_sqlite3_lib 2.5 (Apache-2.0; SQLite itself is public domain), P4 only:
+#                        Builder's Db... functions. Patched for IDF 5 (esp_spi_flash.h)
 #   RadioLib 7.1.2, U8g2, NimBLE-Arduino 1.4.3, ESPAsyncWebServer 3.3.23 + ArduinoJson 7 (for The Shelf)
 #   source/ShelfDual/libraries (The Shelf's own SD + AsyncTCP)
 # The Shelf's web app image comes ready-made from The Shelf's installer site (SHELF_WWW=... to override).
@@ -44,7 +46,7 @@ for v in $TARGETS; do
     cp source/TidyOSPro/partitions-p4.csv "$B/src-p4/TidyOSPro/partitions.csv"
     cp source/TidyOSPro/partitions-p4.csv "$B/src-p4/TidyBoot/partitions.csv"
     F="espressif:esp32:esp32p4:ChipVariant=postv3,PSRAM=enabled,FlashSize=32M,FlashMode=qio,USBMode=hwcdc,CDCOnBoot=default,PartitionScheme=custom"
-    ARDUINO_DIRECTORIES_USER="$P4U" arduino-cli compile --fqbn "$F" --library "$PWD/libraries/FabGL" \
+    ARDUINO_DIRECTORIES_USER="$P4U" arduino-cli compile --fqbn "$F" --library "$PWD/libraries/FabGL" --library "$PWD/libraries/Sqlite3Esp32" \
       --build-property "compiler.cpp.extra_flags=-DTIDYOS_HTML5 -DTIDYOS_P4 -DTIDY_ALL_APPS=1" \
       --build-property "compiler.c.elf.extra_flags=-Wl,--wrap=ff_disk_read -Wl,--wrap=ff_disk_write" \
       --build-property "upload.maximum_size=7340032" --build-path "$B/b-p4" "$B/src-p4/TidyOSPro"

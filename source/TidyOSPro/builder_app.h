@@ -12,6 +12,11 @@
 #include <map>
 #include <cmath>
 #include <time.h>
+#include <algorithm>
+#ifdef TIDYOS_P4
+#define BUILDER_SQLITE 1                                 // SQLite (libraries/Sqlite3Esp32) for the Db... functions
+#include <sqlite3.h>
+#endif
 
 namespace tvb {
 
@@ -149,6 +154,42 @@ struct Host {
 
 enum { R_NORMAL, R_RETURN, R_EXITFOR, R_EXITDO };
 
+#ifdef BUILDER_SQLITE
+// ---------------------------------------------------------------- SQLite: one open database at a time
+static sqlite3 * s_db = nullptr;
+static std::vector<std::string> s_cols;                    // the last DbQuery's answer
+static std::vector<std::vector<Val>> s_rows;
+static const size_t DB_MAX_ROWS = 10000;
+static void dbClose() { if (s_db) { sqlite3_close(s_db); s_db = nullptr; } s_cols.clear(); s_rows.clear(); }
+static sqlite3 * dbNeed() { if (!s_db) fail("open a database first, like DbOpen \"notes.db\""); return s_db; }
+[[noreturn]] static void dbFail() { fail(std::string("SQL: ") + sqlite3_errmsg(s_db)); }
+static void dbBind(sqlite3_stmt * st, std::vector<Val> & a, size_t from)
+{
+  for (size_t i = from; i < a.size(); ++i) {
+    int k = (int)(i - from) + 1, rc;
+    if (a[i].kind == 0) rc = sqlite3_bind_null(st, k);
+    else if (a[i].kind == 2) rc = sqlite3_bind_text(st, k, a[i].s.c_str(), -1, SQLITE_TRANSIENT);
+    else {
+      double v = a[i].n;
+      rc = v == floor(v) && fabs(v) < 9e15 ? sqlite3_bind_int64(st, k, (sqlite3_int64)v) : sqlite3_bind_double(st, k, v);
+    }
+    if (rc != SQLITE_OK) { sqlite3_finalize(st); dbFail(); }
+  }
+}
+static Val dbValue(sqlite3_stmt * st, int c)
+{
+  switch (sqlite3_column_type(st, c)) {
+    case SQLITE_INTEGER: return Val((double)sqlite3_column_int64(st, c));
+    case SQLITE_FLOAT:   return Val(sqlite3_column_double(st, c));
+    case SQLITE_TEXT:    return Val(std::string((const char *)sqlite3_column_text(st, c), sqlite3_column_bytes(st, c)));
+    case SQLITE_BLOB:    return Val("");
+    default:             return Val();                     // NULL: empty
+  }
+}
+#else
+static void dbClose() {}
+#endif
+
 class Interp {
 public:
   std::vector<Stmt> st;
@@ -218,6 +259,23 @@ public:
   }
 
   [[noreturn]] void err(int line, const std::string & m) { throw VbError{ line, m }; }
+
+  static std::vector<Val> splitText(const std::string & s, const std::string & d, int limit, int cmp) {
+    std::vector<Val> out;
+    if (s.empty()) return out;
+    if (d.empty()) { out.push_back(Val(s)); return out; }
+    std::string hs = cmp == 1 ? lower(s) : s, nd = cmp == 1 ? lower(d) : d;
+    size_t from = 0;
+    for (;;) {
+      if (limit > 0 && (int)out.size() == limit - 1) break;
+      size_t p = hs.find(nd, from);
+      if (p == std::string::npos) break;
+      out.push_back(Val(s.substr(from, p - from)));
+      from = p + d.size();
+    }
+    out.push_back(Val(s.substr(from)));
+    return out;
+  }
 
   void match() {
     // each open block: its first statement and, for If / Select, its ElseIf / Else / Case parts
@@ -566,8 +624,38 @@ public:
       host->method(k, m, args);
       return R_NORMAL;
     }
+    // parts = Split(text [, delimiter [, limit [, compare]]]): makes parts a list
+    if (a + 3 < b && isOp(t[a + 1], "=") && isId(t[a + 2], "split") && isOp(t[a + 3], "(") && !procs.count("split") && close(t, a + 3, b) == b - 1) {
+      std::vector<Val> args;
+      argList(t, a + 3, b, args);
+      if (args.empty()) fail("Split needs the text, like parts = Split(s, \",\")");
+      if (host && host->isObject(k)) fail(k + " is a control: Split goes into a variable, like parts = Split(s, \",\")");
+      Var & v = varW(k);
+      v.isArr = true; v.v = Val();
+      v.arr = splitText(args[0].text(), args.size() > 1 ? args[1].text() : std::string(" "),
+                        args.size() > 2 ? (int)args[2].num() : -1, args.size() > 3 ? (int)args[3].num() : 0);
+      return R_NORMAL;
+    }
     // x = value / x(i) = value
     if (a + 1 < b && isOp(t[a + 1], "=")) { assign(k, eval(t, a + 2, b)); return R_NORMAL; }
+    // Mid(s, start [, length]) = text
+    if (k == "mid" && a + 1 < b && isOp(t[a + 1], "(") && !procs.count("mid")) {
+      int c = close(t, a + 1, b);
+      if (c + 1 < b && isOp(t[c + 1], "=")) {
+        if (!(a + 4 < c && t[a + 2].t == T_ID && isOp(t[a + 3], ","))) fail("write it as: Mid(s, 2, 1) = \"x\" (s is a variable)");
+        std::string vn = t[a + 2].s;
+        std::vector<Val> args;
+        argList(t, a + 4, c, args);
+        if (args.empty()) fail("Mid needs a start");
+        std::string repl = eval(t, c + 2, b).text(), sv = readVar(vn).text();
+        int st0 = (int)args[0].num() - 1;
+        if (st0 < 0 || st0 >= (int)sv.size()) fail("Mid: start " + numStr(st0 + 1) + " is outside the text (1 to " + numStr(sv.size()) + ")");
+        int len = args.size() > 1 && args[1].kind != 0 ? std::max(0, (int)args[1].num()) : (int)repl.size();
+        len = std::min({ len, (int)repl.size(), (int)sv.size() - st0 });
+        assign(vn, Val(sv.substr(0, st0) + repl.substr(0, len) + sv.substr(st0 + len)));
+        return R_NORMAL;
+      }
+    }
     if (a + 1 < b && isOp(t[a + 1], "(")) {
       int c = close(t, a + 1, b);
       if (c + 1 < b && isOp(t[c + 1], "=")) {
@@ -809,6 +897,16 @@ public:
       callArgs(c, args);
       return callProc(p->second, args);
     }
+    if (n == "join" && at(c, "(") && c.i + 2 < c.e && c.t[c.i + 1].t == T_ID && (isOp(c.t[c.i + 2], ")") || isOp(c.t[c.i + 2], ","))) {
+      Var * av = findVar(c.t[c.i + 1].s);
+      if (!av || !av->isArr) fail(c.t[c.i + 1].s + " isn't a list (Join needs one, like Join(parts, \",\"))");
+      int cl = close(c.t, c.i, c.e);
+      std::string d = isOp(c.t[c.i + 2], ",") ? eval(c.t, c.i + 3, cl).text() : std::string(" ");
+      c.i = cl + 1;
+      std::string out;
+      for (size_t j = 0; j < av->arr.size(); ++j) { if (j) out += d; out += av->arr[j].text(); }
+      return Val(out);
+    }
     if ((n == "ubound" || n == "lbound") && at(c, "(") && c.i + 2 < c.e && c.t[c.i + 1].t == T_ID && isOp(c.t[c.i + 2], ")")) {
       Var * av = findVar(c.t[c.i + 1].s);
       if (!av || !av->isArr) fail(c.t[c.i + 1].s + " isn't a list (Dim it like Dim " + c.t[c.i + 1].s + "(10))");
@@ -842,7 +940,7 @@ public:
       { "vbokonly", 0 }, { "vbokcancel", 1 }, { "vbyesnocancel", 3 }, { "vbyesno", 4 },
       { "vbcritical", 16 }, { "vbquestion", 32 }, { "vbexclamation", 48 }, { "vbinformation", 64 },
       { "vbok", 1 }, { "vbcancel", 2 }, { "vbyes", 6 }, { "vbno", 7 }, { "vbchecked", 1 }, { "vbunchecked", 0 },
-      { "pi", M_PI },
+      { "pi", M_PI }, { "vbbinarycompare", 0 }, { "vbtextcompare", 1 },
     };
     for (auto & k : K) if (n == k.n) { v = Val(k.v); return true; }
     if (n == "vbcrlf" || n == "vbnewline" || n == "vblf" || n == "vbcr") { v = Val("\n"); return true; }
@@ -925,21 +1023,89 @@ public:
       if (n != "ltrim") { while (!s.empty() && s.back() == ' ') s.pop_back(); }
       r = Val(s); return true;
     }
-    if (n == "instr") {
+    if (n == "instr") {                                   // InStr([start,] text, find [, compare])
       need(2);
       int from = 0; std::string h, nd;
       if (a.size() >= 3) { from = imax(0, (int)N(0) - 1); h = S(1); nd = S(2); } else { h = S(0); nd = S(1); }
-      size_t p = h.find(nd, from);
+      if (a.size() >= 4 && (int)N(3) == 1) { h = lower(h); nd = lower(nd); }
+      size_t p = from > (int)h.size() ? std::string::npos : h.find(nd, from);
       r = Val(p == std::string::npos ? 0.0 : (double)(p + 1)); return true;
     }
-    if (n == "replace") {
+    if (n == "instrrev") {                                // InStrRev(text, find [, start [, compare]])
+      need(2);
+      std::string h = S(0), nd = S(1);
+      int st = a.size() > 2 && a[2].kind != 0 ? (int)N(2) : -1;
+      if (st == -1) st = h.size();
+      if (st < 1 && !h.empty()) fail("InStrRev: start is 1 or more (or -1 for the end)");
+      if (a.size() > 3 && (int)N(3) == 1) { h = lower(h); nd = lower(nd); }
+      if (st > (int)h.size()) { r = Val(0); return true; }
+      if (nd.empty()) { r = Val(st); return true; }
+      size_t p = h.substr(0, st).rfind(nd);
+      r = Val(p == std::string::npos ? 0.0 : (double)(p + 1)); return true;
+    }
+    if (n == "replace") {                                 // Replace(text, find, with [, start [, count [, compare]]])
       need(3);
       std::string s = S(0), f = S(1), w = S(2);
-      if (!f.empty()) for (size_t p = 0; (p = s.find(f, p)) != std::string::npos; p += w.size()) s.replace(p, f.size(), w);
-      r = Val(s); return true;
+      int st = a.size() > 3 && a[3].kind != 0 ? (int)N(3) : 1;
+      int cnt = a.size() > 4 && a[4].kind != 0 ? (int)N(4) : -1;
+      bool ci = a.size() > 5 && (int)N(5) == 1;
+      if (st < 1) fail("Replace: start is 1 or more");
+      s = (size_t)(st - 1) < s.size() ? s.substr(st - 1) : std::string();
+      if (f.empty() || cnt == 0) { r = Val(s); return true; }
+      std::string hs = ci ? lower(s) : s, nd = ci ? lower(f) : f, out;
+      size_t from = 0;
+      while (cnt != 0) {
+        size_t p = hs.find(nd, from);
+        if (p == std::string::npos) break;
+        out += s.substr(from, p - from) + w;
+        from = p + f.size();
+        if (cnt > 0) --cnt;
+      }
+      r = Val(out + s.substr(from)); return true;
     }
-    if (n == "chr") { need(1); r = Val(std::string(1, (char)(int)N(0))); return true; }
-    if (n == "asc") { need(1); std::string s = S(0); if (s.empty()) fail("Asc of empty text"); r = Val((double)(uint8_t)s[0]); return true; }
+    if (n == "strreverse") { need(1); std::string s = S(0); std::reverse(s.begin(), s.end()); r = Val(s); return true; }
+    if (n == "strcomp") {
+      need(2);
+      std::string x = S(0), y = S(1);
+      if (a.size() > 2 && (int)N(2) == 1) { x = lower(x); y = lower(y); }
+      int q = x.compare(y);
+      r = Val(q < 0 ? -1 : q > 0 ? 1 : 0); return true;
+    }
+    if (n == "oct") { need(1); char b[32]; snprintf(b, sizeof(b), "%llo", (unsigned long long)(long long)N(0)); r = Val(b); return true; }
+    if (n == "split") fail("Split makes a list: put it in a variable on its own, like parts = Split(s, \",\")");
+    if (n == "join") fail("Join needs a list's name, like Join(parts, \",\")");
+    if (n == "readfile") {                                // ReadFile(name), or ReadFile("") to pick one
+      std::string p = a.empty() ? std::string() : S(0);
+      while (!p.empty() && p.back() == ' ') p.pop_back();
+      while (!p.empty() && p[0] == ' ') p.erase(0, 1);
+      std::string shown = p;
+      if (p.empty()) {
+        p = askFile("Open a file", "Open", "", documentsDir());
+        startMs = millis();                               // (time spent choosing doesn't count as running)
+        if (p.empty()) { r = Val(""); return true; }
+        shown = p;
+      } else if (p[0] != '/') p = documentsDir() + "/" + p;
+      FILE * f = fopen(p.c_str(), "rb");
+      if (!f) fail("ReadFile: can't find " + shown);
+      fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
+      if (sz > 1024 * 1024) { fclose(f); fail("ReadFile: " + shown + " is bigger than 1 MB"); }
+      std::string t(sz > 0 ? sz : 0, 0);
+      size_t got = sz > 0 ? fread(&t[0], 1, sz, f) : 0;
+      fclose(f);
+      t.resize(got);
+      r = Val(t); return true;
+    }
+    if (n == "writefile") {                               // WriteFile name, text
+      if (a.size() < 2) fail("WriteFile needs a file name and the text, like WriteFile \"log.txt\", t");
+      std::string p = S(0);
+      if (p.empty()) fail("WriteFile needs a file name");
+      if (p[0] != '/') p = documentsDir() + "/" + p;
+      std::string t = S(1);
+      if (!writeFileWith(p.c_str(), [&](RSink & o) { o.put(t); })) fail("WriteFile: couldn't write " + S(0));
+      r = Val(-1); return true;
+    }
+    if (n == "chr" || n == "chrw") { need(1); r = Val(std::string(1, (char)(int)N(0))); return true; }
+    if (n == "asc" || n == "ascw") { need(1); std::string s = S(0); if (s.empty()) fail("Asc of empty text"); r = Val((double)(uint8_t)s[0]); return true; }
     if (n == "space") { need(1); r = Val(std::string(imax(0, imin(1000, (int)N(0))), ' ')); return true; }
     if (n == "string") { need(2); std::string ch = a[1].isStr() ? S(1).substr(0, 1) : std::string(1, (char)(int)N(1)); r = Val(std::string(imax(0, imin(1000, (int)N(0))), ch.empty() ? ' ' : ch[0])); return true; }
     if (n == "hex") { need(1); char b[24]; snprintf(b, sizeof(b), "%llX", (long long)N(0)); r = Val(b); return true; }
@@ -975,6 +1141,74 @@ public:
       char b[48]; snprintf(b, sizeof(b), "%.*f", dec, N(0));
       r = Val(b); return true;
     }
+#ifdef BUILDER_SQLITE
+    if (n == "dbopen") {
+      need(1);
+      std::string p = S(0);
+      if (p.empty()) fail("DbOpen needs a file name, like DbOpen \"notes.db\"");
+      if (p[0] != '/') p = documentsDir() + "/" + p;
+      dbClose();
+      if (sqlite3_open(p.c_str(), &s_db) != SQLITE_OK) { std::string m = s_db ? sqlite3_errmsg(s_db) : "out of memory"; dbClose(); fail("DbOpen " + S(0) + ": " + m); }
+      r = Val(-1); return true;
+    }
+    if (n == "dbclose") { dbClose(); r = Val(0); return true; }
+    if (n == "dbexec") {
+      need(1);
+      sqlite3 * d = dbNeed();
+      if (a.size() == 1) { if (sqlite3_exec(d, S(0).c_str(), nullptr, nullptr, nullptr) != SQLITE_OK) dbFail(); }
+      else {
+        sqlite3_stmt * st;
+        if (sqlite3_prepare_v2(d, S(0).c_str(), -1, &st, nullptr) != SQLITE_OK) dbFail();
+        dbBind(st, a, 1);
+        int rc;
+        while ((rc = sqlite3_step(st)) == SQLITE_ROW) {}
+        sqlite3_finalize(st);
+        if (rc != SQLITE_DONE) dbFail();
+      }
+      r = Val((double)sqlite3_changes(d)); return true;
+    }
+    if (n == "dbquery") {
+      need(1);
+      sqlite3 * d = dbNeed();
+      sqlite3_stmt * st;
+      if (sqlite3_prepare_v2(d, S(0).c_str(), -1, &st, nullptr) != SQLITE_OK) dbFail();
+      dbBind(st, a, 1);
+      s_cols.clear(); s_rows.clear();
+      int nc = sqlite3_column_count(st);
+      for (int c = 0; c < nc; ++c) s_cols.push_back(sqlite3_column_name(st, c));
+      int rc;
+      while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
+        if (s_rows.size() >= DB_MAX_ROWS) { sqlite3_finalize(st); s_rows.clear(); fail("DbQuery: more than 10000 rows came back (add a LIMIT)"); }
+        std::vector<Val> row;
+        for (int c = 0; c < nc; ++c) row.push_back(dbValue(st, c));
+        s_rows.push_back(std::move(row));
+      }
+      sqlite3_finalize(st);
+      if (rc != SQLITE_DONE) dbFail();
+      r = Val((double)s_rows.size()); return true;
+    }
+    if (n == "dbrows") { r = Val((double)s_rows.size()); return true; }
+    if (n == "dbcols") { r = Val((double)s_cols.size()); return true; }
+    if (n == "dbcolname") {
+      need(1);
+      int i = (int)N(0);
+      if (i < 0 || i >= (int)s_cols.size()) fail("DbColName(" + numStr(i) + "): the answer has " + numStr(s_cols.size()) + " columns (0 to " + numStr((double)s_cols.size() - 1) + ")");
+      r = Val(s_cols[i]); return true;
+    }
+    if (n == "dbfield") {
+      need(2);
+      int row = (int)N(0);
+      if (row < 0 || row >= (int)s_rows.size()) fail("DbField: row " + numStr(row) + " isn't in the answer (it has " + numStr(s_rows.size()) + " rows, from 0)");
+      int c = -1;
+      if (a[1].isStr()) {
+        std::string w = lower(a[1].s);
+        for (size_t k = 0; k < s_cols.size(); ++k) if (lower(s_cols[k]) == w) { c = k; break; }
+        if (c < 0) fail("DbField: the answer has no column called " + a[1].s);
+      } else { c = (int)N(1); if (c < 0 || c >= (int)s_cols.size()) fail("DbField: column " + numStr(c) + " isn't in the answer (it has " + numStr(s_cols.size()) + ", from 0)"); }
+      r = s_rows[row][c]; return true;
+    }
+    if (n == "dblastid") { r = Val((double)sqlite3_last_insert_rowid(dbNeed())); return true; }
+#endif
     return false;
   }
 };
@@ -1237,6 +1471,7 @@ public:
       if (closing) return;
       closing = true;
       for (auto & c : rc) if (c.th) { gApp->killTimer(c.th); c.th = nullptr; }
+      tvb::dbClose();                                       // the database is complete on the card
       if (onGone) onGone();
       gApp->destroyWindow(this);
       return;

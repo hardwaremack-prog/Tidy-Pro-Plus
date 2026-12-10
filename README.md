@@ -50,6 +50,13 @@ Circle / Print / Cls` with `FillStyle` and `FillColor`. Picture boxes get `Mouse
 An endless loop is stopped after 8 seconds, and errors name the line. Apps save as `.tvb` text files; **Demo** loads an
 example (a counter, a list, finger drawing and a bouncing ball).
 
+Builder's BASIC also has the rest of Visual Basic's text functions (`InStrRev`, `Split` / `Join`, `StrReverse`, `StrComp`,
+`Oct`, `ChrW` / `AscW`, the `Mid(s, 2, 1) = "x"` statement, and the compare / start / count options of `InStr` and `Replace`),
+`ReadFile` / `WriteFile` for text files in Documents, and **SQLite**: `DbOpen`, `DbExec` (with `?` values), `DbQuery`,
+`DbField`, `DbRows`, `DbCols`, `DbColName`, `DbLastId`, `DbClose` (libraries/Sqlite3Esp32; the database is an ordinary
+SQLite file on the card). These match [Builder Studio](https://github.com/wrmichael/TidyOS-Builder-Studio), which makes
+Builder apps in a browser, so its examples, such as the Ham Log, run on the board too.
+
 **The Shelf on the P4** (`-DSHELF_P4`): its usual 128&times;64 screen pages, drawn in memory and shown 5&times; bigger at the top
 left of the 7" panel (`p4_lcd.h`, also used by the boot menu, which shows them 7&times;), with touch buttons beside them
 (`p4_touchui.cpp`): **Next page**, **Hold page / Turn pages**, **Web address** and **Screen off**; a tap on the pages
