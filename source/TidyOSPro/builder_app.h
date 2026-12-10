@@ -71,7 +71,7 @@ struct Val {
 
 // ---------------------------------------------------------------- tokens
 enum TT : uint8_t { T_NUM, T_STR, T_ID, T_OP };
-struct Tok { TT t; std::string s; double n = 0; };
+struct Tok { TT t; std::string s; double n; Tok(TT t_, std::string s_ = std::string(), double n_ = 0) : t(t_), s(std::move(s_)), n(n_) {} };
 
 static std::vector<Tok> lex(const std::string & line, int lineNo)
 {
