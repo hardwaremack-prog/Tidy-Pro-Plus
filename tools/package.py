@@ -103,8 +103,9 @@ for b, sfx, ssfx in (('v4', '', ''), ('v4-r8', 'r8', 'r8'), ('v4-mmc', '', 'mmc'
 # ---- Waveshare ESP32-P4-WIFI6-Touch-LCD-7B (ESP32-P4, 32 MB flash, partitions-p4.csv): dual boot, or TidyOS Pro only.
 # Built on arduino-esp32 core 3.x: b-p4 (TidyOS Pro, full build), b-bootp4 (its boot menu), b-shelfp4 (The Shelf,
 # -DSHELF_P4). The P4's bootloader sits at 0x2000 (not 0x0), and its slots are bigger: boot menu 0x10000 (1 MB),
-# TidyOS Pro 0x110000 (7 MB), The Shelf 0x810000 (4 MB), its web app 0xC10000 (2 MB: the V4's image, the same files).
+# TidyOS Pro 0x110000 (7 MB), The Shelf 0x810000 (3.75 MB; the crash dump after it), its web app 0xC10000 (2 MB: the V4's image).
 P4_MENU, P4_TIDY, P4_SHELF, P4_WWW, P4_END = 0x10000, 0x110000, 0x810000, 0xC10000, 0xE10000
+P4_SHELF_SIZE = 0x3C0000
 s3, boot, shelf = os.path.join(bd, 'b-p4'), os.path.join(bd, 'b-bootp4'), os.path.join(bd, 'b-shelfp4')
 if os.path.exists(os.path.join(s3, 'TidyOSPro.ino.bin')) and os.path.exists(os.path.join(boot, 'TidyBoot.ino.bin')):
     bl = rd(os.path.join(s3, 'TidyOSPro.ino.bootloader.bin'))
@@ -133,7 +134,7 @@ if os.path.exists(os.path.join(s3, 'TidyOSPro.ino.bin')) and os.path.exists(os.p
         sapp = rd(sp)
         if www_v4 and os.path.exists(www_v4): www = gzip.open(www_v4).read() if www_v4.endswith('.gz') else rd(www_v4)
         else: www = rd(v4dual)[WWW - 0xE000:END_DUAL - 0xE000]
-        assert len(sapp) <= P4_WWW - P4_SHELF and len(www) <= P4_END - P4_WWW
+        assert len(sapp) <= P4_SHELF_SIZE and len(www) <= P4_END - P4_WWW
         dual = bytearray(b'\xff' * (P4_END - 0xE000))
         place(dual, P4_MENU, menu, 0xE000); place(dual, P4_TIDY, app, 0xE000); place(dual, P4_SHELF, sapp, 0xE000); place(dual, P4_WWW, www, 0xE000)
         # (trailing blank flash isn't sent: the image ends after The Shelf's web app's last data)
@@ -147,6 +148,6 @@ if os.path.exists(os.path.join(s3, 'TidyOSPro.ino.bin')) and os.path.exists(os.p
         open(os.path.join(ota, sid + '-www.bin.gz'), 'wb').write(gzip.compress(www, 9, mtime=0))
         json.dump({'version': shelf_version(), 'app': sid + '-app.bin.gz', 'appSize': len(sapp), 'www': sid + '-www.bin.gz', 'wwwSize': len(www)},
                   open(os.path.join(ota, sid + '.json'), 'w'))
-        print(f'p4 dual boot: The Shelf {len(sapp)//1024} KB of {(P4_WWW-P4_SHELF)//1024} KB, web app {len(www)//1024} KB')
+        print(f'p4 dual boot: The Shelf {len(sapp)//1024} KB of {P4_SHELF_SIZE//1024} KB, web app {len(www)//1024} KB')
 else:
     print('skipping p4 (not built)')

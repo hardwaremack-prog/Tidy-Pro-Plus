@@ -58,7 +58,7 @@ for v in $TARGETS; do
     cp source/TidyOSPro/partitions-p4.csv "$B/src-shelfp4/ShelfV4/partitions.csv"
     ARDUINO_DIRECTORIES_USER="$P4U" arduino-cli compile --fqbn "$F" --library "$PWD/source/ShelfDual/libraries/AsyncTCP" \
       --build-property "compiler.cpp.extra_flags=-DCONFIG_ASYNC_TCP_RUNNING_CORE=0 -DCONFIG_ASYNC_TCP_STACK_SIZE=16384 -DCONFIG_ASYNC_TCP_QUEUE_SIZE=256 -DSHELF_DUALBOOT -DSHELF_P4" \
-      --build-property "upload.maximum_size=4194304" --build-path "$B/b-shelfp4" "$B/src-shelfp4/ShelfV4"
+      --build-property "upload.maximum_size=3932160" --build-path "$B/b-shelfp4" "$B/src-shelfp4/ShelfV4"
     continue
   fi
   psram=enabled; sfx=""; flash=16M; xf=""; SK=source/TidyOSPro; BK=source/TidyBoot; usb="USBMode=hwcdc,CDCOnBoot=cdc"; maxapp=3145728
