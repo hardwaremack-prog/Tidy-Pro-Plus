@@ -72,9 +72,10 @@ void settingsLoad()
   gSet.sdOn      = s_prefs.getBool("sdon", false);
   gSet.meshOn    = s_prefs.getBool("mesh", false);
   gSet.mesh900   = s_prefs.getBool("m900", true);
-  gSet.ledOn     = s_prefs.getBool("led", false);
+  gSet.ledOn     = s_prefs.getBool("led", true);
   gSet.newsOn    = s_prefs.getBool("newson", true);
   gSet.cpuGraph  = s_prefs.getBool("cpugraph", true);
+  gSet.eco       = s_prefs.getBool("eco", false);
   gSet.tidyPanel = s_prefs.getBool("tidypanel", false);
   gSet.shotFlash = s_prefs.getBool("shotflash", false);
   gSet.shelfOn   = s_prefs.getBool("shelf", false);
@@ -120,6 +121,7 @@ void settingsSave()
   s_prefs.putBool("led", gSet.ledOn);
   s_prefs.putBool("newson", gSet.newsOn);
   s_prefs.putBool("cpugraph", gSet.cpuGraph);
+  s_prefs.putBool("eco", gSet.eco);
   s_prefs.putBool("tidypanel", gSet.tidyPanel);
   s_prefs.putBool("shotflash", gSet.shotFlash);
   s_prefs.putBool("shelf", gSet.shelfOn);
@@ -241,6 +243,31 @@ static void moveOldFlash()
   p.end();
 }
 #endif
+#include "seed_files.h"
+// The first time the board's storage is there: a few songs for Music and a picture for Pictures (made by
+// tools/mkseed.py from tools/seed/, the same ones TidyOS gets). Once only, remembered in the settings -
+// delete them and they stay gone.
+static void seedFlashFiles()
+{
+  Preferences p;
+  p.begin("tidyos", false);
+  if (p.getUChar("seeded", 0) >= 1) { p.end(); return; }
+  int made = 0;
+  for (const SeedFile & f : SEED_FILES) {
+    std::string path = flashFolder(f.folder) + "/" + f.name;
+    if (fileSize(path.c_str()) >= 0) continue;                    // already there (yours wins)
+    if ((int64_t)(FFat.totalBytes() - FFat.usedBytes()) < (int64_t)f.size + 64 * 1024) break;   // keep room for your own files
+    FILE * o = fopen(path.c_str(), "wb");
+    if (!o) continue;
+    bool ok = fwrite(f.data, 1, f.size, o) == f.size;
+    ok = (fclose(o) == 0) && ok;
+    if (ok) ++made; else remove(path.c_str());
+  }
+  p.putUChar("seeded", 1);
+  p.end();
+  if (made) Serial.printf("[TidyOS] first start: put %d songs and pictures in the board's storage\n", made);
+}
+
 bool mountInternal()
 {
 #ifdef TIDYOS_V4
@@ -255,6 +282,7 @@ bool mountInternal()
     mkdir(FLASH_HOME "/Music", 0777);       // ready for songs dropped on the desktop (the Music app looks here
     mkdir(FLASH_HOME "/Pictures", 0777);    // when there's no SD card) and photos
     moveOldFlash();
+    seedFlashFiles();
     Serial.printf("[TidyOS] board storage: %u KB free of %u KB (%s)\n", (unsigned)((FFat.totalBytes() - FFat.usedBytes()) / 1024), (unsigned)(FFat.totalBytes() / 1024),
                   esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_1, "shelf") ? "shared with The Shelf" : "TidyOS Pro only");
     return true;
@@ -452,6 +480,53 @@ static void cpuSample()                         // once a second
   memmove(s_cpuHist, s_cpuHist + 1, CPU_HIST - 1);
   s_cpuHist[CPU_HIST - 1] = (uint8_t)imax(0, imin(100, (int)(sum / 2 + 0.5f)));
 }
+
+// ---- power saving (from TidyOS 3.5.18) -------------------------------------------------------------
+// After 2 quiet minutes (no key, click, touch or mouse move, and the CPU not busy) the board rests: the CPU
+// drops from 240 to 80 MHz, and the Wi-Fi radio naps between the router's beacons when nothing needs it awake
+// (not with the hotspot or the mesh, which must listen all the time). Any input wakes it at once. Everything
+// is switched from one place, the screen task, so nothing races. (Not on the P4: its screen needs the speed.
+// Not on the XIAO while its VGA output is on, for the same reason.)
+#if defined(TIDYOS_HTML5) && !defined(TIDYOS_P4)
+bool comsUp();
+static volatile uint32_t s_ecoTouch = 0;      // millis() of the last input
+static bool s_eco = false, s_ecoNap = false;
+void ecoTouch() { s_ecoTouch = millis(); }
+bool ecoActive() { return s_eco; }
+bool ecoWifiNaps() { return s_ecoNap; }
+static void ecoSet(bool on)
+{
+  if (on == s_eco) return;
+  s_eco = on;
+  setCpuFrequencyMhz(on ? 80 : 240);
+  bool nap = on && WiFi.status() == WL_CONNECTED && !screenApOn() && !comsUp();
+  if (nap != s_ecoNap) { s_ecoNap = nap; WiFi.setSleep(nap); }
+  Serial.printf("[TidyOS] power saving: %s\n", on ? (nap ? "resting (CPU 80 MHz, Wi-Fi naps)" : "resting (CPU 80 MHz)") : "awake (CPU 240 MHz)");
+}
+void ecoPoll()
+{
+  static uint32_t last = 0, busyAt = 0;
+  uint32_t now = millis();
+  if (now - last < 250) return;
+  last = now;
+  int load = s_cpuHist[CPU_HIST - 1];                      // (0 when the CPU graph is off: input alone decides)
+  if (!s_eco && load > 30) busyAt = now;                   // a game running, a picture opening: not quiet
+  if (s_eco && load > 75) busyAt = now;                    // work turned up while resting: back to full speed
+  bool allowed = gSet.eco;
+#ifdef TIDYOS_XIAO
+  if (gSet.vgaOn) allowed = false;
+#endif
+  bool quiet = allowed && now - s_ecoTouch > 120000 && now - busyAt > (s_eco ? 0u : 15000u) && now > 180000;
+  if (s_eco && (now - s_ecoTouch < 1000 || !allowed || now - busyAt < 500)) ecoSet(false);
+  else if (!s_eco && quiet) ecoSet(true);
+  else if (s_eco && s_ecoNap && (screenApOn() || comsUp())) { s_ecoNap = false; WiFi.setSleep(false); }   // the hotspot or mesh came up
+}
+#else
+void ecoTouch() {}
+void ecoPoll() {}
+bool ecoActive() { return false; }
+bool ecoWifiNaps() { return false; }
+#endif
 
 static int s_clockX = 0;                  // where the bar's clock starts (it moves with the seconds)
 static Rect s_optBtn;             // the Optimize button (before the RAM text)

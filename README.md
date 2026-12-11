@@ -130,6 +130,36 @@ XIAO ESP32S3, 8 MB (partitions-xiao.csv)
 0x400000  ffat    3.9 MB  the board's file storage
 ```
 
+### 3.6.15: TidyOS's changes from 3.5.14 to 3.6.2, on every board
+
+Everything TidyOS (ESP32) gained since 3.5.13, brought over:
+
+* **Realm's Hold opens on a How to play page** (the goal, what the letters and buildings mean, orders, growing,
+  raids, ogres, the ICBM, the keys). A **How to play** button next to Save game / Load game brings it back and pauses
+  the game while it's up.
+* **Power saving** (Switches, off unless you turn it on; not on the P4, or the XIAO while its VGA output is on):
+  after 2 quiet minutes the CPU drops to 80 MHz and Wi-Fi naps between the router's beacons (not with the hotspot or
+  the mesh on). Any key, click, touch or USB copy wakes it at once. Task Manager's Power tab says what it's doing.
+* **Songs and a picture on first start**: 23 MIDI songs in Music and a picture in Pictures, put in the board's storage
+  the first time it starts (once only: delete them and they stay gone).
+* **The Files list doesn't flash** two or three times after a move or a closed dialog (it keeps its rows between repaints).
+* **Double-clicking a .png in Files opens Pictures** (it went to Neat).
+* **Opening Files from the browser** sends its page straight from flash instead of copying it into RAM first, and says
+  so when the board is too short on memory to start it.
+* **The "TidyOS is on your Wi-Fi now" bar** only offers an address it saw for this board (every board's hotspot is
+  10.1.1.250, so another board's address was being offered).
+* **The Files page shows file N of M** and progress for the whole batch when several files are uploaded.
+* **The status light is on by default.**
+* **Flasher: Copy files over USB** goes on with the rest when one file fails, and names the ones that didn't copy.
+
+### 3.6.14 (P4): no crash a few minutes after a browser connects
+
+* The browser link asked the Wi-Fi chip for the network's name every second from its own task. On the P4 that question
+  goes to the separate C6 Wi-Fi chip over a link that isn't safe from two tasks at once, and a mixed-up answer
+  crashed it. The name is now noted once, when Wi-Fi joins.
+* **On-screen keyboard** (3.6.13): no more flicker while typing, and a keyboard button sits at the top right of the
+  screen, beside the desktop: tap it to show the keyboard, again to hide it.
+
 ### 3.6.8: The next song plays by itself again (games and desktop)
 
 * After a song ended, a MIDI song next could stop the music: the page takes a few seconds to turn it into a sound

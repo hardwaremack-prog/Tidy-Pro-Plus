@@ -134,7 +134,8 @@ function connect(){
   else if(d[0]==9)media(new TextDecoder().decode(d.subarray(1)));
   else if(d[0]==7){var t=new TextDecoder().decode(d.subarray(1)).split('\n');
    if(!t[1]){var o=null;try{o=JSON.parse(localStorage.tidyHome||'null');}catch(e){}   // still joining: only where it's going (keep a known address)
-    home={ssid:t[0],ip:o&&o.ssid==t[0]?o.ip:'',host:t[2]||''};try{localStorage.tidyHome=JSON.stringify(home);}catch(e){}if(!home.ip)home=null;return;}
+    home={ssid:t[0],ip:o&&o.ssid==t[0]&&t[2]&&o.host==t[2]?o.ip:'',host:t[2]||''};   // (an address remembered for THIS board only: every board's hotspot page is the same 10.1.1.250, and another board's address was being offered)
+   try{localStorage.tidyHome=JSON.stringify(home);}catch(e){}if(!home.ip)home=null;return;}
    home={ssid:t[0],ip:t[1],host:t[2]||''};try{localStorage.tidyHome=JSON.stringify(home);}catch(e){}
    var hb=document.getElementById('home');
    if(location.hostname!=home.ip&&location.hostname.slice(-6)!='.local'){var hn=(home.host||'')+'.local';hb.innerHTML='TidyOS is on <b></b> now. Switch this device to that Wi-Fi, then open <a href="http://'+home.ip+'/">http://'+home.ip+'</a>'+(home.host?' or <a href="http://'+hn+'/">http://'+hn+'</a>':'');hb.querySelector('b').textContent=home.ssid;hb.style.display='block';}
@@ -156,6 +157,7 @@ var lastRx=0;setInterval(function(){if(ws&&ws.readyState==1&&Date.now()-lastRx>2
 // and this page goes there by itself as soon as this device can reach it.
 var goT=null;
 function goPlaces(){var h=home,host='';try{if(!h&&localStorage.tidyHome)h=JSON.parse(localStorage.tidyHome);host=localStorage.tidyHost||'';}catch(e){}
+ if(h&&h.host&&host&&h.host!=host)h={ssid:h.ssid,ip:'',host:host};   // remembered for another board: not its address
  if(h&&h.host)host=h.host;var L=[],here=location.hostname;
  if(h&&h.ip&&h.ip!=here)L.push({u:'http://'+h.ip+'/',t:'http://'+h.ip});
  if(host&&here!=host+'.local')L.push({u:'http://'+host+'.local/',t:'http://'+host+'.local'});
@@ -1025,17 +1027,20 @@ static void handleHttp(WiFiClient c, const std::string & req)
   } else if (p == "/files" || p == "/files/") {
     // the file page (SD card + the board's storage, port 8081): start it for now (it stops by itself after 10 idle
     // minutes unless Wi-Fi sharing is on in Settings) and send the browser there, on the address it used to reach us
-    if (fileServerMediaReady()) {
+    // it needs its own 8 KB task and room for a few connections: with less than that free, say so
+    // (starting anyway took the screen's connection down with it)
+    bool room = fileServerRunning() || (ramFree() >= 22 * 1024 && ramBiggest() >= 10 * 1024);
+    if (room && fileServerMediaReady()) {
       char r[200];
       snprintf(r, sizeof(r), "HTTP/1.0 302 Found\r\nLocation: http://%s:%d/\r\nCache-Control: no-cache\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                c.localIP().toString().c_str(), fileServerPort());
       c.print(r);
     } else {
       // it couldn't start (short on memory): say so, instead of sending the browser to a page that isn't there
-      char b[420];
+      char b[480];
       int n = snprintf(b, sizeof(b), "<!DOCTYPE html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>TidyOS Files</title>"
                        "<body style='font-family:system-ui;background:#00aaaa;padding:2em'><h2>Files couldn't start</h2>"
-                       "<p>TidyOS is short on memory right now (%u KB free). Close an app, then <a href='/files'>try again</a>.</p>",
+                       "<p>TidyOS is short on memory right now (%u KB free). Close an app or press Optimize on the taskbar, then <a href='/files'>try again</a>.</p>",
                        (unsigned)(ramFree() / 1024));
       char h[160];
       snprintf(h, sizeof(h), "HTTP/1.0 503 Service Unavailable\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", n);
@@ -1392,6 +1397,7 @@ static void screenTask(void *)
     }
     if (s_ap && s_captive) for (int i = 0; i < 4; ++i) s_dns.processNextRequest();   // answer a burst of lookups promptly
     if (s_ap && s_udnsOn) dnsPoll();
+    ecoPoll();                           // power saving: rest after 2 quiet minutes, wake on input
     if (s_listening) pollHttp();
     if (s_view) {
       if (!s_ws.connected() || !pollInput(s_ws)) { dropViewer(); Serial.println("[TidyOS] browser left"); }

@@ -153,7 +153,12 @@ public:
     forEachEntry(dir, [&](const char *, bool) { ++n; return true; });
     return n;
   }
-  void setDir(const std::string & d) { if (d != dir) marked.clear(); dir = d; top = 0; sel = -1; count = countAll(); repaint(); }
+  // the rows on show, kept between repaints: reading the folder and every file's size from the storage for
+  // each repaint made the list flash two or three times (a second or two) after a move or a closed dialog
+  struct Row { std::string nm; bool dir; long sz; };
+  std::vector<Row> rowsShown;
+  int shownTop = -1, shownRows = 0;
+  void setDir(const std::string & d) { if (d != dir) marked.clear(); dir = d; top = 0; sel = -1; count = countAll(); shownTop = -1; repaint(); }
   void scroll(int by) { int t = imax(0, imin(count - rows(), top + by)); if (t != top) { top = t; repaint(); } }
   // highlight the entry with this name (e.g. the song now playing) and scroll it into view; "" or not here = none
   void selectName(const std::string & nm) {
@@ -183,8 +188,20 @@ public:
         cv->setBrushColor(T.win);
         cv->fillRectangle(cr);
         // walk the folder once for the visible rows
-        int skip = top, row = 0, idx = 0;
-        auto drawRow = [&](const char * nm, bool isDir) {
+        int row = 0, idx = 0;
+        if (shownTop != top || shownRows != rows()) {       // (re)read the rows on show, once
+          rowsShown.clear();
+          int sk = top, want = rows();
+          if (hasUp()) { if (sk > 0) --sk; else rowsShown.push_back({ "..", true, -1 }); }
+          forEachEntry(dir, [&](const char * nm, bool dirp) {
+            if ((int)rowsShown.size() >= want) return false;
+            if (sk > 0) { --sk; return true; }
+            rowsShown.push_back({ nm, dirp, dirp ? -1 : fileSize(joinPath(dir.c_str(), nm).c_str()) });
+            return true;
+          });
+          shownTop = top; shownRows = want;
+        }
+        auto drawRow = [&](const char * nm, bool isDir, long sz) {
           int y = cr.Y1 + row * RH;
           bool mk = multi && !isDir && isMarked(nm);
           bool s = multi ? mk : idx == sel;
@@ -198,7 +215,6 @@ public:
           // the size, on the right (files only)
           int nameRight = cr.X2 - 6;
           if (!isDir) {
-            long sz = fileSize(joinPath(dir.c_str(), nm).c_str());
             if (sz >= 0) {
               char z[16];
               if (sz < 1024) snprintf(z, sizeof(z), "%ld B", sz);
@@ -216,14 +232,8 @@ public:
           cv->drawText(&FONT_std_14, cr.X1 + 6, y + 2, nmT.c_str());
           ++row;
         };
-        if (hasUp()) { if (skip > 0) --skip; else drawRow("..", true); ++idx; }
-        forEachEntry(dir, [&](const char * nm, bool dirp) {
-          if (row >= rows()) return false;
-          if (skip > 0) { --skip; ++idx; return true; }
-          drawRow(nm, dirp);
-          ++idx;
-          return true;
-        });
+        idx = top;
+        for (auto & r : rowsShown) { drawRow(r.nm.c_str(), r.dir, r.sz); ++idx; }
         if (count == 0 || (count == 1 && hasUp() && row <= 1)) {
           cv->setPenColor(T.shadow); cv->setBrushColor(T.win);
           cv->drawText(&FONT_std_12, cr.X1 + 6, cr.Y1 + row * RH + 4, "(no files here)");
@@ -1862,7 +1872,7 @@ public:
     std::string p = selPath();
     const char * e = fileExt(p.c_str());
     if (!strcasecmp(e, "csv") || !strcasecmp(e, "tsv") || !strcasecmp(e, "xlsx")) openTidy(p.c_str());
-    else if (!strcmp(e, "bmp") || !strcmp(e, "jpg") || !strcmp(e, "jpeg")) openPictures(p.c_str());
+    else if (!strcasecmp(e, "png") || !strcasecmp(e, "bmp") || !strcasecmp(e, "jpg") || !strcasecmp(e, "jpeg")) openPictures(p.c_str());
     else if (isMusicFileName(p.c_str())) openMusicFile(p.c_str());
     else openNeat(p.c_str());
   }
@@ -3508,7 +3518,7 @@ public:
     // rough current estimate from what is switched on (this board has no power sensor)
     int ma = 45 + (getCpuFrequencyMhz() >= 240 ? 20 : 0);          // two busy cores (the screen keeps one busy)
     bool wifiOn = netConnected();
-    if (wifiOn) ma += 45; else if (gSet.ssid.length()) ma += 70;    // searching costs more than staying connected
+    if (wifiOn) ma += ecoWifiNaps() ? 15 : 45; else if (gSet.ssid.length()) ma += 70;    // searching costs more than staying connected
 #ifdef TIDYOS_HTML5
     int bt = 0;
 #else
@@ -3535,6 +3545,9 @@ public:
     snprintf(b, sizeof(b), "    Bluetooth   %d device(s)%s", bt, inputScanning() ? ", scanning" : ""); l.push_back(b);
 #endif
     l.push_back(std::string("    Mesh        ") + (comsUp() ? "listening" : "off"));
+#ifndef TIDYOS_P4
+    l.push_back(std::string("    Power saving ") + (!gSet.eco ? "off (Switches turns it on)" : ecoActive() ? (ecoWifiNaps() ? "resting: slower CPU, Wi-Fi naps" : "resting: slower CPU") : "on - rests after 2 quiet minutes (looking here keeps it awake)"));
+#endif
     l.push_back("");
     float t = temperatureRead();
     if (t > 0 && fabs(t - 53.33f) > 0.05f) { snprintf(b, sizeof(b), "  Chip temperature  about %.0f C  (rough)", t); l.push_back(b); }
@@ -4116,7 +4129,11 @@ void deskPanelRefresh();
 class SwitchesApp : public AppFrame {
 public:
   static AppFrame * inst;
-  static const int N = 7;
+#ifdef TIDYOS_P4
+  static const int N = 7, PITCH = 56, BTN_H = 38;
+#else
+  static const int N = 8, PITCH = 49, BTN_H = 34;        // (8th: power saving)
+#endif
   uiButton * sw[N];
   uiLabel  * note[N];
   uiLabel  * sdInfo, * mem;
@@ -4125,25 +4142,25 @@ public:
 #if defined(TIDYOS_P4)
     static const char * names[N] = { "SD card", "Wireless mesh", "7\" screen", "Touch screen", "OLED sleep", "CPU graph", "Desktop panel" };   // (no LED, OLED or GPS header)
 #elif defined(TIDYOS_XIAO)
-    static const char * names[N] = { "SD card", "Wireless mesh", "VGA monitor", "OLED screen", "OLED sleep", "CPU graph", "Desktop panel" };   // (no LED or GPS header)
+    static const char * names[N] = { "SD card", "Wireless mesh", "VGA monitor", "OLED screen", "OLED sleep", "CPU graph", "Desktop panel", "Power saving" };   // (no LED or GPS header)
 #elif defined(TIDYOS_V3)
-    static const char * names[N] = { "SD card", "Wireless mesh", "Status light", "OLED screen", "OLED sleep", "CPU graph", "Desktop panel" };   // (a V3 has no GPS header)
+    static const char * names[N] = { "SD card", "Wireless mesh", "Status light", "OLED screen", "OLED sleep", "CPU graph", "Desktop panel", "Power saving" };   // (a V3 has no GPS header)
 #else
-    static const char * names[N] = { "SD card", "Wireless mesh", "Status light", "GPS module", "OLED sleep", "CPU graph", "Desktop panel" };
+    static const char * names[N] = { "SD card", "Wireless mesh", "Status light", "GPS module", "OLED sleep", "CPU graph", "Desktop panel", "Power saving" };
 #endif
     for (int i = 0; i < N; ++i) {
-      int y = cy + 4 + i * 56;
-      auto l = label(names[i], cx + 4, y + 8, 150, 24);
+      int y = cy + 4 + i * PITCH;
+      auto l = label(names[i], cx + 4, y + (BTN_H - 22) / 2, 150, 24);
       l->labelStyle().textFont = &FONT_std_18;
-      sw[i] = button("", cx + 250, y, 150, 38);
+      sw[i] = button("", cx + 250, y, 150, BTN_H);
       sw[i]->buttonStyle().textFont = &FONT_std_18;
       sw[i]->onClick = [this, i]() { flip(i); };
-      note[i] = label("", cx + 4, y + 40, 400, 15);
+      note[i] = label("", cx + 4, y + BTN_H + 1, 400, 14);
       note[i]->labelStyle().textFont = &FONT_std_12;
     }
-    sdInfo = label("", cx + 100, cy + 4 + 13, 145, 15);   // (beside "SD card")   // (left of the next row's button)
+    sdInfo = label("", cx + 100, cy + 4 + (BTN_H - 12) / 2, 145, 15);   // (beside "SD card")   // (left of the next row's button)
     sdInfo->labelStyle().textFont = &FONT_std_12;
-    mem = label("", cx + 4, cy + 4 + N * 56, 400, 18);
+    mem = label("", cx + 4, cy + 4 + N * PITCH, 400, 18);
     mem->labelStyle().textFont = &FONT_std_12;
     refresh();
     startTimer(1000);
@@ -4199,6 +4216,9 @@ public:
       gSet.cpuGraph = !gSet.cpuGraph;           // the CPU history box by the clock
       settingsSave();
       storageChanged();                          // (repaints the taskbar)
+    } else if (i == 7) {
+      gSet.eco = !gSet.eco;                     // power saving
+      settingsSave();
     } else {
       gSet.tidyPanel = !gSet.tidyPanel;         // the desktop's right-hand panel: TidyOS's or Pro's
       settingsSave();
@@ -4262,6 +4282,10 @@ public:
     set(note[5], gSet.cpuGraph ? "The last 40 s of CPU use, by the clock. Click it for Task Manager." : "Off: no CPU box by the clock.");
     show(6, gSet.tidyPanel, "TidyOS", "Pro");
     set(note[6], gSet.tidyPanel ? "TidyOS's: world time, affirmation, news, stocks, System Info." : "Pro's: field conditions, HF bands, news and stocks above the map.");
+#ifndef TIDYOS_P4
+    show(7, gSet.eco, "ON", "OFF");
+    set(note[7], !gSet.eco ? "Off: always full speed. On: rests when quiet, runs cooler." : ecoActive() ? "Resting now: slower CPU, Wi-Fi naps. Any key or click wakes it." : "Rests after 2 quiet minutes: slower CPU, Wi-Fi naps. Runs cooler.");
+#endif
     char b[80];
     snprintf(b, sizeof(b), "Free memory now: %u KB   (switches are remembered)", (unsigned)(ramFree() / 1024));
     set(mem, b);

@@ -144,6 +144,7 @@ static void usbFilesTask(void *)
 
 void usbFilesLine(const std::string & line)       // from the serial keyboard (input.cpp), a line after its "~"
 {
+  ecoTouch();                 // a USB copy counts as use: full speed while it runs
   if (!s_q) {
     s_q = xQueueCreate(4, sizeof(char *));
     xTaskCreatePinnedToCore(usbFilesTask, "usbfs", 8192, nullptr, 2, nullptr, 1);

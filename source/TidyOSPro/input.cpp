@@ -878,6 +878,7 @@ int inputBootKey()
 
 void inputWebKey(uint8_t usage, uint8_t mods, bool down)
 {
+  ecoTouch();
   if (s_bootGrab) {
     s_webMods = mods;
     if (down && usage >= 4 && usage < 0xE0 && (uint8_t)(s_bkW - s_bkR) < 8) { s_bootKeys[s_bkW % 8] = usage; s_bkW++; }
@@ -895,6 +896,7 @@ void inputWebKey(uint8_t usage, uint8_t mods, bool down)
 
 void inputWebMouse(int x, int y, int wheel, uint8_t buttons)
 {
+  ecoTouch();
   if (s_bootGrab) {
     if ((buttons & 1) && !(s_bootBtn & 1)) { s_bootX = x; s_bootY = y; s_bootClicked = true; }
     s_bootBtn = buttons;

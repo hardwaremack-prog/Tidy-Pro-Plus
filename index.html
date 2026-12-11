@@ -1177,22 +1177,32 @@ async function fmGo(fn) {                      // one thing at a time
 async function fmPut(files) {
   if (!fm.cwd) { fmShow('Connect first, then open a folder.', 0); return; }
   const list = [...files]; let i = 0;
+  const failed = [], total = list.reduce((n, f) => n + f.size, 0) || 1; let before = 0;
   for (const f of list) {
     i++;
-    const path = fm.cwd + '/' + f.name.replace(/[\\/\t]/g, '_');
-    const data = new Uint8Array(await f.arrayBuffer()), t0 = Date.now();
-    await fmAsk('put ' + path + ' ' + data.length);
-    const CH = 2048;
-    for (let o = 0; o < data.length; o += CH) {
-      const part = data.subarray(o, Math.min(data.length, o + CH));
-      let bin = ''; for (let k = 0; k < part.length; k++) bin += String.fromCharCode(part[k]);
-      await fmAsk('w ' + btoa(bin), false, 15000);
-      const done = o + part.length, s = (Date.now() - t0) / 1000, rate = done / Math.max(0.2, s);
-      fmShow(`Copying ${f.name} (${i} of ${list.length}): ${fmKB(done)} of ${fmKB(data.length)}, ${fmKB(rate)}/s, about ${Math.round((data.length - done) / rate)} s left`, done / data.length);
+    // one file at a time: one that fails is skipped (and named at the end), the rest still go (from TidyOS 3.5.17)
+    try {
+      const path = fm.cwd + '/' + f.name.replace(/[\\/\t]/g, '_');
+      const data = new Uint8Array(await f.arrayBuffer()), t0 = Date.now();
+      await fmAsk('put ' + path + ' ' + data.length);
+      const CH = 2048;
+      for (let o = 0; o < data.length; o += CH) {
+        const part = data.subarray(o, Math.min(data.length, o + CH));
+        let bin = ''; for (let k = 0; k < part.length; k++) bin += String.fromCharCode(part[k]);
+        await fmAsk('w ' + btoa(bin), false, 15000);
+        const done = o + part.length, s = (Date.now() - t0) / 1000, rate = done / Math.max(0.2, s);
+        fmShow(`Copying ${f.name} (file ${i} of ${list.length}): ${fmKB(done)} of ${fmKB(data.length)}, ${fmKB(rate)}/s, about ${Math.round((data.length - done) / rate)} s left`, (before + done) / total);
+      }
+      await fmAsk('end');
+    } catch (e) {
+      if (!cn.port) throw e;                                       // unplugged: no point going on
+      failed.push(f.name + ' (' + e.message + ')');
+      try { await fmAsk('end'); } catch (_) {}                     // (closes the half-written file, if any)
     }
-    await fmAsk('end');
+    before += f.size;
   }
-  fmShow(`Copied ${list.length} file${list.length === 1 ? '' : 's'}.`, 1);
+  const ok = list.length - failed.length;
+  fmShow(`Copied ${ok} file${ok === 1 ? '' : 's'}.` + (failed.length ? ` Not copied: ${failed.join(', ')}.` : ''), 1);
   await fmRoots(); await fmOpen(fm.cwd);
 }
 // read one file off the board; prog(bytesSoFar) as it comes in

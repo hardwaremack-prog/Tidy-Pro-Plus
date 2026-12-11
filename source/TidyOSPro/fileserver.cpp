@@ -101,13 +101,19 @@ async function post(u){const r=await fetch(u,{method:'POST'});const j=await r.js
 async function del(p){if(!confirm('Delete '+p.split('/').pop()+'?'))return;try{await post('/api/delete?path='+encodeURIComponent(p));load()}catch(e){alert(e.message)}}
 async function ren(p){const o=p.split('/').pop(),n=prompt('New name',o);if(!n||n==o)return;try{await post('/api/rename?path='+encodeURIComponent(p)+'&to='+encodeURIComponent(n));load()}catch(e){alert(e.message)}}
 async function mk(){if(cwd=='/'){alert('Open the SD card first');return}if(cwd.startsWith('/flash')){alert("The board's own storage can't have folders. Turn the SD card on in TidyOS (Switches > SD card) for folders.");return}const n=prompt('Folder name');if(!n)return;try{await post('/api/mkdir?path='+encodeURIComponent(cwd+'/'+n));load()}catch(e){alert(e.message)}}
-function up(files){if(cwd=='/'){alert('Open the SD card first');return}let q=[...files],ok=0,bad=[],room=free;
- const next=()=>{const f=q.shift();if(!f){$('#prog').innerHTML='';$('#msg').textContent=(ok?ok+' file'+(ok==1?'':'s')+' uploaded. ':'')+(bad.length?'Not uploaded: '+bad.join('; '):'');load();return}
-  if(room>=0&&f.size+4096>room){bad.push(f.name+' (not enough room: '+sz(Math.max(0,room))+' free'+(cwd.startsWith('/flash')?'; turn the SD card on for more':'')+')');next();return}
-  $('#prog').innerHTML=esc(f.name)+(q.length?' <span style="color:#555">('+q.length+' more after this)</span>':'')+'<div class="bar"><i></i></div>';const x=new XMLHttpRequest();
-  x.upload.onprogress=e=>{if(e.lengthComputable)$('.bar i').style.width=(100*e.loaded/e.total)+'%'};
-  x.onload=()=>{if(x.status==200){ok++;if(room>=0)room-=f.size}else bad.push(f.name+' ('+((x.responseText.match(/"error":"([^"]*)/)||[])[1]||('error '+x.status))+')');setTimeout(next,300)};
-  x.onerror=()=>{bad.push(f.name+' (the connection dropped)');setTimeout(next,1500)};
+function up(files){if(cwd=='/'){alert('Open the SD card first');return}let all=[...files],N=all.length,i=-1,ok=0,bad=[],room=free,tot=all.reduce((a,f)=>a+f.size,0),doneB=0,st=all.map(()=>0),why=[];
+ // several files: which one it's on, how far the whole batch is, and a list ticking off (st: 0 waiting, 1 copying, 2 done, 3 not copied)
+ const draw=(ld)=>{const f=all[i],cur=doneB+(ld||0);let h='<b>File '+(i+1)+' of '+N+':</b> '+esc(f.name)+' <span style="color:#555">'+sz(ld||0)+' of '+sz(f.size)+'</span><div class="bar"><i style="width:'+(f.size?100*(ld||0)/f.size:100)+'%"></i></div>';
+  if(N>1){h+='All files: '+sz(cur)+' of '+sz(tot)+' ('+(tot?Math.round(100*cur/tot):100)+'%)<div class="bar"><i style="width:'+(tot?100*cur/tot:100)+'%"></i></div><div style="max-height:9em;overflow:auto;font-size:13px;margin-top:4px">'+
+   all.map((g,k)=>'<div style="color:'+(st[k]==3?'#a00':st[k]==2?'#060':st[k]==1?'#000':'#777')+'">'+(st[k]==2?'&#10003; ':st[k]==3?'&#10007; ':st[k]==1?'&#9654; ':'&middot; ')+esc(g.name)+(st[k]==3?' ('+esc(why[k]||'')+')':'')+'</div>').join('')+'</div>'}
+  $('#prog').innerHTML=h};
+ const fail=(m)=>{st[i]=3;why[i]=m;bad.push(all[i].name+' ('+m+')');doneB+=all[i].size};
+ const next=()=>{i++;const f=all[i];if(!f){$('#prog').innerHTML='';$('#msg').textContent=(ok?ok+' of '+N+' file'+(N==1?'':'s')+' uploaded. ':'')+(bad.length?'Not uploaded: '+bad.join('; '):'');load();return}
+  if(room>=0&&f.size+4096>room){fail('not enough room: '+sz(Math.max(0,room))+' free'+(cwd.startsWith('/flash')?'; turn the SD card on for more':''));next();return}
+  st[i]=1;draw(0);const x=new XMLHttpRequest();
+  x.upload.onprogress=e=>{if(e.lengthComputable)draw(e.loaded)};
+  x.onload=()=>{if(x.status==200){ok++;st[i]=2;doneB+=f.size;if(room>=0)room-=f.size}else fail((x.responseText.match(/"error":"([^"]*)/)||[])[1]||('error '+x.status));draw(st[i]==2?f.size:0);setTimeout(next,300)};
+  x.onerror=()=>{fail('the connection dropped');draw(0);setTimeout(next,1500)};
   x.open('PUT','/api/file?path='+encodeURIComponent(cwd+'/'+f.name));x.send(f)};next()}
 // several files at once: fetched one after another, put together as a plain (stored) ZIP here in the browser
 const T=(()=>{const t=new Uint32Array(256);for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;t[n]=c>>>0}return t})();
@@ -193,6 +199,17 @@ static void send(WiFiClient & c, int code, const char * type, const std::string 
   c.write((const uint8_t *)h, strlen(h));
   for (size_t i = 0; i < body.size(); i += 1400) c.write((const uint8_t *)body.data() + i, std::min((size_t)1400, body.size() - i));
   gNetTx += body.size();
+}
+
+// The Files page itself, straight from flash. (It used to go through send() above, which first made a
+// copy of all of it in RAM - one big piece the board often doesn't have with the mesh on.)
+static void sendPage(WiFiClient & c, const char * page, size_t n)
+{
+  char h[200];
+  snprintf(h, sizeof(h), "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: %u\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", (unsigned)n);
+  c.write((const uint8_t *)h, strlen(h));
+  for (size_t i = 0; i < n && c.connected(); i += 1400) c.write((const uint8_t *)page + i, std::min((size_t)1400, n - i));
+  gNetTx += n;
 }
 
 static void sendErr(WiFiClient & c, int code, const std::string & msg) { send(c, code, "application/json", "{\"error\":\"" + jsonEsc(msg) + "\"}"); }
@@ -381,7 +398,7 @@ static void handle(WiFiClient & c)
                             "Access-Control-Allow-Headers: Content-Type\r\nAccess-Control-Max-Age: 600\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
     c.write((const uint8_t *)R, strlen(R));
   }
-  else if (path == "/" || path == "/index.html") send(c, 200, "text/html; charset=utf-8", PAGE);
+  else if (path == "/" || path == "/index.html") sendPage(c, PAGE, sizeof(PAGE) - 1);
   else if (path == "/api/list") listDir(c, p.empty() ? "/" : p);
   else if (path.compare(0, 5, "/run/") == 0 && method == "GET") {     // a web page and its files, by path (HTML games / programs)
     std::string f = urlDecode(path.substr(4));

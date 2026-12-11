@@ -56,7 +56,7 @@ struct Settings {
   bool   sdOn;        // use the microSD card (off by default: saves ~23 KB of RAM)
   bool   meshOn;      // Coms wireless mesh (ESP-NOW) on (off by default)
   bool   mesh900;     // ...and over 900 MHz LoRa too, on a V4 (on by default)
-  bool   ledOn;       // blue status light on (off by default)
+  bool   ledOn;       // status light on (on by default, like TidyOS 3.6.1)
   bool shelfOn = false;   // Shelf messages over Wi-Fi (start-up switch)
   bool gpsOn = true;      // look for a GPS module on 39-42 at start-up (start-up switch)
   bool oledOn = true;     // the board's own OLED screen (a V3 can switch it off at start-up to save ~10 KB)
@@ -66,6 +66,7 @@ struct Settings {
 #endif
   bool newsOn = true;     // the news headlines on the desktop panel
   bool cpuGraph = true;   // the CPU history box by the clock
+  bool eco = false;       // power saving (off unless switched on): slower CPU and Wi-Fi naps after 2 quiet minutes
   bool tidyPanel = false; // the desktop's right-hand panel: TidyOS's (world time, affirmation, stocks, System Info) or Pro's (field conditions)
   bool shotFlash = false; // screenshots to the board's storage even with the SD card in
   bool tidyBands = false; // Tidy: shade every other row
@@ -110,6 +111,10 @@ std::string flashFolder(const char * name);
 std::string toLatin1(const char * s);       // a UTF-8 name as TidyOS's fonts show it
 bool makeFolder(const std::string & path);    // works on the flash too (no real folders there)
 bool removeFolder(const std::string & path);
+bool ecoActive();                          // power saving: resting right now
+bool ecoWifiNaps();                        // ... and the Wi-Fi radio is napping between beacons
+void ecoPoll();                            // called often by the screen task
+void ecoTouch();                           // a key, a click, a move: wide awake
 void logStacks();                           // apps.cpp: one log line of each task's least free stack
 std::string picturesDir();                // where Pictures and Doodle open and save
 std::string documentsDir();               // default folder for user documents
