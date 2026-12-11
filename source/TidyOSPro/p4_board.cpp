@@ -47,6 +47,17 @@ static void fitGeometry(int fit)
 
 static esp_lcd_panel_handle_t s_panel = nullptr;
 static uint16_t * s_fb = nullptr;     // the panel's frame buffer (PSRAM, RGB565)
+// the on-screen keyboard (touch): across the bottom of the panel; the desktop moves up so the field stays in sight
+static const int KB_H = 264, KB_Y = 600 - KB_H;
+static volatile bool s_kbdOn = false, s_kbdAuto = false, s_kbdShiftKey = false;
+static volatile int s_kbdShift = 0;              // how far the desktop is moved up (panel pixels)
+static volatile int s_kbdPage = 0;               // 0 letters, 1 symbols
+static volatile int s_kbdDown = -1;              // the key under the finger (drawn pressed)
+static volatile uint32_t s_kbdGen = 0;           // the layout changed: the copy redraws everything
+static volatile uint32_t s_kbdDrawGen = 0;       // the keys need drawing again
+static volatile uint32_t s_lastTouchMs = 0;
+static void kbdDraw();
+static void kbdButtonDraw();
 static volatile bool s_scrOn = false, s_scrOk = false, s_palSet = false;
 static volatile int s_mode = 8, s_mouseX = SCREEN_W / 2, s_mouseY = SCREEN_H / 2;
 static uint16_t s_pal565[16];
@@ -165,7 +176,7 @@ static inline uint16_t mix565(uint16_t a, uint16_t b, int w)    // w/256 of b
 // Copies the desktop to the panel ~30 times a second: only the rows that changed (and the pointer's rows).
 static void screenTask(void *)
 {
-  const int rowBytes = SCREEN_W * 3 / 8;                     // the biggest packed row (8 colours)
+  const int rowBytes = SCREEN_W / 2;                         // the biggest packed row (16 colours)
   uint8_t * shadow = (uint8_t *)heap_caps_calloc(SCREEN_H, rowBytes, MALLOC_CAP_SPIRAM);
   uint16_t * full = (uint16_t *)heap_caps_malloc((size_t)SCREEN_W * SCREEN_H * 2, MALLOC_CAP_SPIRAM);   // the desktop, unpacked
   uint16_t * out = (uint16_t *)heap_caps_malloc(800 * 2, MALLOC_CAP_INTERNAL);
@@ -176,18 +187,23 @@ static void screenTask(void *)
   for (int i = 0; i < 800; ++i) { int f = i * 4 * 256 / 5; sx0[i] = f >> 8; sw[i] = f & 255; if (sx0[i] >= SCREEN_W - 1) { sx0[i] = SCREEN_W - 2; sw[i] = 255; } }
   uint32_t seenPal = 0;
   int lastMy = -100, lastMode = 0, lastFit = -1;
+  uint32_t lastKbd = 0xFFFFFFFF, lastKbdDraw = 0xFFFFFFFF;
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(33));
     if (!s_scrOn || !s_palSet || s_calActive) continue;
     const int mode = s_mode, mx = s_mouseX, my = s_mouseY, fit = s_fit;
-    const int bytes = mode == 8 ? SCREEN_W * 3 / 8 : mode == 4 ? SCREEN_W / 4 : SCREEN_W / 8;
-    bool all = seenPal != s_palGen || mode != lastMode || fit != lastFit;
-    if (fit != lastFit) {                                    // new layout: clear the border
+    const int bytes = mode == 16 ? SCREEN_W / 2 : mode == 8 ? SCREEN_W * 3 / 8 : mode == 4 ? SCREEN_W / 4 : SCREEN_W / 8;
+    const uint32_t kg = s_kbdGen;
+    bool all = seenPal != s_palGen || mode != lastMode || fit != lastFit || kg != lastKbd;
+    const bool kbd = s_kbdOn;
+    const int shift = kbd ? s_kbdShift : 0, limit = kbd ? KB_Y : LCD_H;   // (keyboard up: the desktop stops above it)
+    if (fit != lastFit || kg != lastKbd) {                   // new layout: clear the border
       memset(s_fb, 0, LCD_W * LCD_H * 2);
       esp_cache_msync(s_fb, LCD_W * LCD_H * 2, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
     }
-    seenPal = s_palGen; lastMode = mode; lastFit = fit;
-    const int ox = s_outX, oy0 = s_outY;
+    if (all) lastKbdDraw = s_kbdDrawGen + kg - 1;            // (and the keys, or the keyboard button, again)
+    seenPal = s_palGen; lastMode = mode; lastFit = fit; lastKbd = kg;
+    const int ox = s_outX, oy0 = s_outY - shift;
     bool any = false;
     for (int y = 0; y < SCREEN_H; ++y) {
       dirty[y] = 0;
@@ -201,9 +217,12 @@ static void screenTask(void *)
       dirty[y] = 1; any = true;
     }
     lastMy = my;
+    uint32_t dg = s_kbdDrawGen + kg;
+    if (dg != lastKbdDraw) { lastKbdDraw = dg; if (kbd) kbdDraw(); else kbdButtonDraw(); }
     if (!any) continue;
     if (fit == 0) {                                          // sharp: row for row
       for (int y = 0; y < SCREEN_H; ++y) if (dirty[y]) {
+        if (oy0 + y < 0 || oy0 + y >= limit) continue;
         uint16_t * d = s_fb + (size_t)(oy0 + y) * LCD_W + ox;
         memcpy(d, full + (size_t)y * SCREEN_W, SCREEN_W * 2);
         esp_cache_msync(d, SCREEN_W * 2, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
@@ -213,6 +232,7 @@ static void screenTask(void *)
         int f = o * 4 * 256 / 5, y0 = f >> 8, wy = f & 255;
         int y1 = y0 + 1 < SCREEN_H ? y0 + 1 : y0;
         if (!dirty[y0] && !(wy && dirty[y1])) continue;
+        if (oy0 + o < 0 || oy0 + o >= limit) continue;
         const uint16_t * a = full + (size_t)y0 * SCREEN_W, * b = full + (size_t)y1 * SCREEN_W;
         for (int i = 0; i < 800; ++i) {
           int x = sx0[i];
@@ -416,6 +436,151 @@ static void touchCalibrate(bool firstTime)
 
 void p4TouchCalibrate() { s_calRequest = true; }
 
+// ============================================================================================ on-screen keyboard
+// Comes up by itself when a text box gets the focus from a touch (not with a USB keyboard plugged in), or with
+// the "Keys" button at the bottom right of the panel; "Hide" puts it away. Keys go in as USB keyboard usages.
+enum { K_CHAR = 0, K_BKSP, K_ENTER, K_SHIFT, K_PAGE, K_TAB, K_LEFT, K_RIGHT, K_UP, K_DOWN, K_ESC, K_HIDE, K_SPACE, K_DEL };
+struct KbKey { const char * lab; char ch; uint8_t kind; float w; };
+static const KbKey KB0[5][12] = {
+  { {"1",'1'},{"2",'2'},{"3",'3'},{"4",'4'},{"5",'5'},{"6",'6'},{"7",'7'},{"8",'8'},{"9",'9'},{"0",'0'},{"Bksp",0,K_BKSP,1.6f},{nullptr} },
+  { {"q",'q'},{"w",'w'},{"e",'e'},{"r",'r'},{"t",'t'},{"y",'y'},{"u",'u'},{"i",'i'},{"o",'o'},{"p",'p'},{"-",'-'},{nullptr} },
+  { {"a",'a'},{"s",'s'},{"d",'d'},{"f",'f'},{"g",'g'},{"h",'h'},{"j",'j'},{"k",'k'},{"l",'l'},{"Enter",0,K_ENTER,1.8f},{nullptr} },
+  { {"Shift",0,K_SHIFT,1.6f},{"z",'z'},{"x",'x'},{"c",'c'},{"v",'v'},{"b",'b'},{"n",'n'},{"m",'m'},{",",','},{".",'.'},{"/",'/'},{nullptr} },
+  { {"&123",0,K_PAGE,1.4f},{"Tab",0,K_TAB,1.2f},{"@",'@'},{" ",0,K_SPACE,4.2f},{"<",0,K_LEFT},{">",0,K_RIGHT},{"Hide",0,K_HIDE,1.4f},{nullptr} } };
+static const KbKey KB1[5][12] = {
+  { {"!",'!'},{"@",'@'},{"#",'#'},{"$",'$'},{"%",'%'},{"^",'^'},{"&",'&'},{"*",'*'},{"(",'('},{")",')'},{"Bksp",0,K_BKSP,1.6f},{nullptr} },
+  { {"-",'-'},{"_",'_'},{"=",'='},{"+",'+'},{"[",'['},{"]",']'},{"{",'{'},{"}",'}'},{"\\",'\\'},{"|",'|'},{"Del",0,K_DEL},{nullptr} },
+  { {";",';'},{":",':'},{"'",'\''},{"\"",'"'},{"`",'`'},{"~",'~'},{"<",'<'},{">",'>'},{"?",'?'},{"Enter",0,K_ENTER,1.8f},{nullptr} },
+  { {"Esc",0,K_ESC,1.6f},{"Up",0,K_UP,1.2f},{"Down",0,K_DOWN,1.2f},{",",','},{".",'.'},{"/",'/'},{"0",'0'},{"1",'1'},{"2",'2'},{"3",'3'},{nullptr} },
+  { {"abc",0,K_PAGE,1.4f},{"Tab",0,K_TAB,1.2f},{"@",'@'},{" ",0,K_SPACE,4.2f},{"<",0,K_LEFT},{">",0,K_RIGHT},{"Hide",0,K_HIDE,1.4f},{nullptr} } };
+struct KbRect { int x, y, w, h; const KbKey * k; };
+static KbRect s_kbRects[60];
+static int s_kbCount = 0;
+static void kbdLayout()
+{
+  const KbKey (*L)[12] = s_kbdPage ? KB1 : KB0;
+  s_kbCount = 0;
+  const int rowH = 50, gap = 4;
+  for (int r = 0; r < 5; ++r) {
+    float tot = 0;
+    int n = 0;
+    for (; n < 12 && L[r][n].lab; ++n) tot += L[r][n].w > 0 ? L[r][n].w : 1.0f;
+    float unit = (LCD_W - 8 - gap * (n - 1)) / tot, x = 4;
+    for (int i = 0; i < n; ++i) {
+      float w = (L[r][i].w > 0 ? L[r][i].w : 1.0f) * unit;
+      s_kbRects[s_kbCount++] = { (int)x, KB_Y + 6 + r * (rowH + 2), (int)w, rowH, &L[r][i] };
+      x += w + gap;
+    }
+  }
+}
+static const uint16_t KB_BG = 0x18E3, KB_FACE = 0x4A69, KB_DARK = 0x3186, KB_HOT = 0x9CF3, KB_INK = 0xFFFF, KB_ACC = 0x2C7F;
+static void kbdDraw()
+{
+  kbdLayout();
+  fbRect(0, KB_Y, LCD_W, KB_H, KB_BG);
+  for (int i = 0; i < s_kbCount; ++i) {
+    const KbRect & r = s_kbRects[i];
+    bool special = r.k->kind != K_CHAR && r.k->kind != K_SPACE;
+    uint16_t face = i == s_kbdDown ? KB_HOT : (r.k->kind == K_SHIFT && s_kbdShiftKey) ? KB_ACC : special ? KB_DARK : KB_FACE;
+    fbRect(r.x, r.y, r.w, r.h, face);
+    char lab[8];
+    snprintf(lab, sizeof(lab), "%s", r.k->lab);
+    if (r.k->kind == K_CHAR && s_kbdShiftKey && lab[0] >= 'a' && lab[0] <= 'z' && !lab[1]) lab[0] -= 32;
+    int sc = strlen(lab) <= 2 ? 2 : 2;
+    int tw = (int)strlen(lab) * 8 * sc;
+    if (tw > r.w - 6) sc = 1, tw = (int)strlen(lab) * 8;
+    fbText(r.x + (r.w - tw) / 2, r.y + (r.h - 14 * sc) / 2, lab, sc, KB_INK);
+  }
+  esp_cache_msync(s_fb + (size_t)KB_Y * LCD_W, (size_t)KB_H * LCD_W * 2, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+}
+static const int KBTN_X = LCD_W - 100, KBTN_Y = LCD_H - 52, KBTN_W = 94, KBTN_H = 46;   // "Keys": in the right-hand border
+static void kbdButtonDraw()
+{
+  fbRect(KBTN_X, KBTN_Y, KBTN_W, KBTN_H, KB_DARK);
+  fbText(KBTN_X + (KBTN_W - 32) / 2, KBTN_Y + (KBTN_H - 14) / 2, "Keys", 1, KB_INK);
+  for (int j = KBTN_Y; j < KBTN_Y + KBTN_H; ++j)
+    esp_cache_msync(s_fb + (size_t)j * LCD_W + KBTN_X, KBTN_W * 2, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+}
+static void kbdShow(bool on, bool automatic)
+{
+  if (on == s_kbdOn) return;
+  s_kbdOn = on; s_kbdAuto = automatic && on;
+  if (!on) { s_kbdShift = 0; s_kbdPage = 0; s_kbdShiftKey = false; }
+  s_kbdDown = -1;
+  s_kbdGen = s_kbdGen + 1;
+}
+// a printable character -> its USB usage (and whether it needs Shift)
+static bool charUsage(char c, uint8_t & u, bool & sh)
+{
+  sh = false;
+  if (c >= 'a' && c <= 'z') { u = 0x04 + c - 'a'; return true; }
+  if (c >= 'A' && c <= 'Z') { u = 0x04 + c - 'A'; sh = true; return true; }
+  if (c >= '1' && c <= '9') { u = 0x1E + c - '1'; return true; }
+  if (c == '0') { u = 0x27; return true; }
+  static const char * plain = "-=[]\\;'`,./", * shifted = "_+{}|:\"~<>?";
+  static const uint8_t pu[] = { 0x2D, 0x2E, 0x2F, 0x30, 0x31, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38 };
+  for (int i = 0; plain[i]; ++i) { if (c == plain[i]) { u = pu[i]; return true; } if (c == shifted[i]) { u = pu[i]; sh = true; return true; } }
+  static const char * top = "!@#$%^&*()";
+  for (int i = 0; top[i]; ++i) if (c == top[i]) { u = 0x1E + i; sh = true; return true; }
+  if (c == ' ') { u = 0x2C; return true; }
+  return false;
+}
+static void kbdTap(uint8_t u, bool shift)
+{
+  uint8_t m = shift ? 0x02 : 0;
+  inputWebKey(u, m, true);
+  inputWebKey(u, m, false);
+  if (m) inputWebKey(0, 0, false);
+}
+static void kbdPress(const KbKey & k)
+{
+  switch (k.kind) {
+    case K_CHAR: {
+      uint8_t u; bool sh;
+      char c = k.ch;
+      if (s_kbdShiftKey && c >= 'a' && c <= 'z') c -= 32;
+      if (charUsage(c, u, sh)) kbdTap(u, sh);
+      if (s_kbdShiftKey) { s_kbdShiftKey = false; }
+      break;
+    }
+    case K_SPACE: kbdTap(0x2C, false); break;
+    case K_BKSP:  kbdTap(0x2A, false); break;
+    case K_DEL:   kbdTap(0x4C, false); break;
+    case K_ENTER: kbdTap(0x28, false); break;
+    case K_TAB:   kbdTap(0x2B, false); break;
+    case K_ESC:   kbdTap(0x29, false); break;
+    case K_LEFT:  kbdTap(0x50, false); break;
+    case K_RIGHT: kbdTap(0x4F, false); break;
+    case K_UP:    kbdTap(0x52, false); break;
+    case K_DOWN:  kbdTap(0x51, false); break;
+    case K_SHIFT: s_kbdShiftKey = !s_kbdShiftKey; break;
+    case K_PAGE:  s_kbdPage = !s_kbdPage; break;
+    case K_HIDE:  kbdShow(false, false); return;
+  }
+}
+// The desktop says which window has the focus (every 100 ms): a text box newly focused by a touch brings the
+// keyboard up, and the desktop moves up enough to keep that box in sight.
+static uintptr_t s_focusId = 0;
+void p4KbdFocus(uintptr_t id, bool text, int y1, int y2)
+{
+  if (!s_scrOk || !s_gtAddr) return;
+  if (id != s_focusId) {
+    s_focusId = id;
+    if (text && millis() - s_lastTouchMs < 2000 && p4UsbKeyboards() == 0) kbdShow(true, true);
+    else if (!text && s_kbdOn && s_kbdAuto) kbdShow(false, false);
+  }
+  if (s_kbdOn && text) {
+    int bottom = y2 - y1 > 120 ? y1 + 120 : y2;           // (a big editor: its top part)
+    int pb = s_outY + bottom * s_outH / SCREEN_H, pt = s_outY + y1 * s_outH / SCREEN_H;
+    int sh = pb + 10 - KB_Y;
+    if (sh > pt - 4) sh = pt - 4;
+    if (sh < 0) sh = 0;
+    sh = (sh + 15) / 16 * 16;                              // (steps, so typing doesn't nudge it)
+    if (sh != s_kbdShift) { s_kbdShift = sh; s_kbdGen = s_kbdGen + 1; }
+  }
+}
+bool p4KbdShowing() { return s_kbdOn; }
+
 static void touchTask(void *)
 {
   uint8_t lastBtn = 0;
@@ -436,13 +601,36 @@ static void touchTask(void *)
     gtWrite(0x814E, 0);
     uint8_t btn = n == 0 ? 0 : n >= 2 ? 2 : 1;            // two fingers: right button
     int x = lastX, y = lastY;
+    static int kbFinger = 0;                              // 1: on a keyboard key, 2: on the "Keys" button
     if (n > 0) {
       int tx, ty;
       touchMap(b[2] | b[3] << 8, b[4] | b[5] << 8, tx, ty);   // first point (after its track id)
+      s_lastTouchMs = millis();
+      if (lastBtn == 0 && kbFinger == 0) {                // a new touch: the keyboard, the button, or the desktop
+        if (s_kbdOn && ty >= KB_Y) {
+          kbFinger = 1;
+          for (int i = 0; i < s_kbCount; ++i) {
+            const KbRect & r = s_kbRects[i];
+            if (tx >= r.x - 2 && tx < r.x + r.w + 2 && ty >= r.y - 1 && ty < r.y + r.h + 2) {
+              s_kbdDown = i; s_kbdDrawGen = s_kbdDrawGen + 1;
+              kbdPress(*r.k);
+              s_kbdDrawGen = s_kbdDrawGen + 1;
+              break;
+            }
+          }
+        } else if (!s_kbdOn && tx >= KBTN_X && ty >= KBTN_Y) kbFinger = 2;
+      }
+      if (kbFinger) continue;
       x = (tx - s_outX) * SCREEN_W / s_outW;
-      y = (ty - s_outY) * SCREEN_H / s_outH;
+      y = (ty - s_outY + (s_kbdOn ? s_kbdShift : 0)) * SCREEN_H / s_outH;
       x = x < 0 ? 0 : x >= SCREEN_W ? SCREEN_W - 1 : x;
       y = y < 0 ? 0 : y >= SCREEN_H ? SCREEN_H - 1 : y;
+    }
+    if (n == 0 && kbFinger) {                             // the finger came off the keyboard / the button
+      if (kbFinger == 2) kbdShow(true, false);
+      kbFinger = 0;
+      if (s_kbdDown >= 0) { s_kbdDown = -1; s_kbdDrawGen = s_kbdDrawGen + 1; }
+      continue;
     }
     if (x < 0) continue;
     if (btn != lastBtn || x != lastX || y != lastY) {

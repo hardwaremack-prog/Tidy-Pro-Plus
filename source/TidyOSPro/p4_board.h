@@ -28,6 +28,9 @@ void p4SetScreenFit(int fit);
 bool p4TouchOk();
 void p4TouchCalibrate();             // the 3-target touch setup on the screen (runs by itself the first time)
 int  p4UsbKeyboards();
+void p4KbdFocus(uintptr_t id, bool text, int y1, int y2);   // (the desktop, every 100 ms) the focused window, and if it
+                                                              // takes typing, where it is: the on-screen keyboard follows
+bool p4KbdShowing();
 int  p4UsbMice();
 
 // speaker + MIDI

@@ -157,10 +157,13 @@ void netConnect(const char * ssid, const char * pass)
     if (was || (msgPaused() && msgWanted())) s_resumeMsgs = true;   // (opening Settings may have paused them already)
     s_joinAt = millis();
   }
+  Serial.printf("[TidyOS] joining \"%s\" (hotspot %s): leaving the old network\n", ssid, screenApOn() ? "up" : "off");
   WiFi.setAutoReconnect(true);
   WiFi.disconnect();
   delay(50);
+  Serial.println("[TidyOS] joining: starting");
   WiFi.begin(ssid, pass);
+  Serial.println("[TidyOS] joining: started (it says when it's in)");
 }
 
 bool netConnected() { return WiFi.status() == WL_CONNECTED; }

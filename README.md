@@ -39,12 +39,18 @@ the last one used). It's a much bigger chip than the S3 (RISC-V, 360 MHz, 32 MB 
 Settings &gt; Colours still offers 8, 4 and black &amp; white. The browser view gets the 16-colour rows too (a 320-byte row is sent
 in 2-byte steps, so its place and length still fit in a byte).
 
+**On-screen keyboard (P4)**: when a box you type in (a text box, Neat, the code editor, a sheet cell) gets the focus from a
+touch, a keyboard comes up across the bottom of the 7" panel and the desktop slides up to keep the box in sight; **Keys** at
+the bottom right brings it up by hand, **Hide** puts it away, **&123** has the symbols and the arrow keys. It doesn't come
+up by itself while a USB keyboard is plugged in. (`p4_board.cpp`: the keys go in as USB keyboard usages.)
+
 **Logs on the SD card (P4)**: TidyOS Pro and The Shelf on the P4 copy everything they print on the serial port into
 `/Logs` on the microSD card (`p4_seriallog.cpp`): one file a start (`tidyos-0012.txt`, `shelf-0007.txt`, a new one every
 2 MB), each line stamped with the time, kept 7 days (and never more than 60 files). Lines from before the card is mounted
 wait in memory, and the last 4 KB also sit in RTC memory, which a crash or restart doesn't clear: the next start, of
 either program, writes them at the top of its log as "the end of the last run". So a problem can be looked at from the
-card, with no console attached.
+card, with no console attached. Each log also says why the chip last restarted, and if a crash was saved in the core dump
+partition, its reason, task, registers and the code addresses on its stack (then the dump is cleared).
 
 **Builder** (P4, `builder_app.h`): make your own apps the Visual Basic way. Put buttons, labels, text boxes, check boxes,
 list boxes, picture boxes and timers on a form (drag to move, drag the corner to resize, properties on the right),

@@ -16,6 +16,9 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_system.h"
+#include "esp_core_dump.h"
+#include "esp_app_desc.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -197,6 +200,54 @@ static void writerTask(void *)
   }
 }
 
+// why the chip last restarted, and a crash's details if one was saved (the core dump partition): the reason,
+// the task, the registers and the code addresses on its stack (to look up against the firmware's .elf)
+static const char * resetText(esp_reset_reason_t r)
+{
+  switch (r) {
+    case ESP_RST_POWERON:   return "power on";
+    case ESP_RST_EXT:       return "the reset pin";
+    case ESP_RST_SW:        return "a restart by the software";
+    case ESP_RST_PANIC:     return "a crash (panic)";
+    case ESP_RST_INT_WDT:   return "a crash (interrupt watchdog: something blocked too long)";
+    case ESP_RST_TASK_WDT:  return "a crash (task watchdog: something blocked too long)";
+    case ESP_RST_WDT:       return "a watchdog";
+    case ESP_RST_DEEPSLEEP: return "waking from deep sleep";
+    case ESP_RST_BROWNOUT:  return "a brownout (the power dipped)";
+    case ESP_RST_SDIO:      return "SDIO";
+    default:                return "unknown";
+  }
+}
+static void crashReport()
+{
+  char b[400];
+  int k = snprintf(b, sizeof(b), "--- this start came after %s ---\n", resetText(esp_reset_reason()));
+  writeOut(b, k);
+  if (esp_core_dump_image_check() != ESP_OK) return;
+  esp_core_dump_summary_t * sm = (esp_core_dump_summary_t *)malloc(sizeof(esp_core_dump_summary_t));
+  if (sm && esp_core_dump_get_summary(sm) == ESP_OK) {
+    char reason[200] = "";
+    esp_core_dump_get_panic_reason(reason, sizeof(reason));
+    char mine[20] = "";
+    esp_app_get_elf_sha256(mine, sizeof(mine));
+    k = snprintf(b, sizeof(b), "--- a crash was saved (core dump) ---\n    reason: %s\n    task \"%.16s\"  PC 0x%08lx  RA 0x%08lx  SP 0x%08lx  MCAUSE %lu  MTVAL 0x%08lx\n"
+                 "    firmware %.16s (this one is %s)\n    code addresses on its stack:",
+                 reason[0] ? reason : "(none given)", sm->exc_task, (unsigned long)sm->exc_pc, (unsigned long)sm->ex_info.ra,
+                 (unsigned long)sm->ex_info.sp, (unsigned long)sm->ex_info.mcause, (unsigned long)sm->ex_info.mtval,
+                 (const char *)sm->app_elf_sha256, mine);
+    writeOut(b, k);
+    int found = 0;
+    for (uint32_t i = 0; i + 4 <= sm->exc_bt_info.dump_size && i + 4 <= sizeof(sm->exc_bt_info.stackdump) && found < 32; i += 4) {
+      uint32_t v;
+      memcpy(&v, sm->exc_bt_info.stackdump + i, 4);
+      if (v >= 0x40000000 && v < 0x50000000) { k = snprintf(b, sizeof(b), " 0x%08lx", (unsigned long)v); writeOut(b, k); ++found; }
+    }
+    writeOut("\n", 1);
+    esp_core_dump_image_erase();                            // (reported: not again next time)
+  } else { const char * m = "--- a crash dump is there but couldn't be read ---\n"; writeOut(m, strlen(m)); }
+  free(sm);
+}
+
 void logBegin(const char * who, const char * root)
 {
   if (s_ready) return;
@@ -217,6 +268,7 @@ void logBegin(const char * who, const char * root)
   else head += "started before the clock was set (times are seconds since the start)";
   head += " ===\n";
   writeOut(head.data(), head.size());
+  crashReport();
   if (s_prev) {
     std::string pre = std::string("--- the end of the last run (") + (s_prev->who[0] && strcmp(s_prev->who, "?") ? s_prev->who : "the program before this start") +
                       "), kept in memory through the restart: ---\n";

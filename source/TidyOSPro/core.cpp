@@ -1043,6 +1043,14 @@ public:
         }
         break;
       case UIEVT_TIMER:
+#ifdef TIDYOS_P4
+        {   // the on-screen keyboard: comes up when a box you type in gets the focus from a touch
+          uiWindow * f = gApp->focusedWindow();
+          bool text = f && f->objectType().uiTextEdit;
+          Rect r = text ? f->rect(uiOrigin::Screen) : Rect(0, 0, 0, 0);
+          p4KbdFocus((uintptr_t)f, text, r.Y1, r.Y2);
+        }
+#endif
         if (m_pendingOpen >= 0 && millis() - m_pendingAt >= 350) {
           int i = m_pendingOpen;
           m_pendingOpen = -1;
@@ -1533,6 +1541,9 @@ static void startDisplay()
 #ifdef TIDYOS_V3
   if (want == 0) want = 2;  // V3 (no PSRAM): black & white unless asked - the 4-colour screen leaves too little for the hotspot's web page
 #endif
+#ifdef TIDYOS_P4
+  if (want == 0) want = 16;                                // the P4: 32 MB of PSRAM, so 16 colours
+#endif
 #ifdef TIDYOS_HTML5
 #ifdef TIDYOS_V4
   if (want == 0) want = heap_caps_get_free_size(MALLOC_CAP_SPIRAM) > 200000 ? 8 : 4;   // V4: PSRAM holds the screen, so 8 colours cost nothing
@@ -1544,7 +1555,6 @@ static void startDisplay()
   // 8 colours only when it still leaves plenty for Wi-Fi and apps (asked for explicitly = smaller margin)
   if (want == 2) { dc = tryMode<V2>(640 * 480 / 8, 0); got = 2; }      // black & white: half the screen memory
 #ifdef TIDYOS_P4
-  if (want == 0) want = 16;                                              // the P4: 32 MB of PSRAM, so 16 colours
   if (!dc && want >= 16) { dc = tryMode<V16>(640 * 480 / 2, 0); got = 16; }
 #endif
   if (!dc && (want == 0 || want >= 8))  { dc = tryMode<V8>(640 * 480 * 3 / 8, want >= 8 ? 60000 : 100000); got = 8; }
