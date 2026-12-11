@@ -36,6 +36,8 @@
  */
 
 
+#include <new>
+#include <utility>
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
@@ -499,12 +501,17 @@ struct Delegate {
   }
 
   // assignment operator from Func
+  // (TidyOS: the lambda is copy-constructed into its memory and destroyed with it; it used to be copied
+  // byte by byte and the original destroyed, so a lambda holding a std::string or std::function by value
+  // kept pointers into freed memory)
   template <typename Func>
   void operator=(Func f) {
     cleanUp();
     m_closure  = [] (void * func, const Params & ...params) -> void { (*(Func *)func)(params...); };
-    m_func     = heap_caps_malloc(sizeof(Func), MALLOC_CAP_32BIT | MALLOC_CAP_INTERNAL);
-    moveItems<uint32_t*>((uint32_t*)m_func, (uint32_t*)&f, sizeof(Func) / sizeof(uint32_t));
+    m_destroy  = [] (void * func) { ((Func *)func)->~Func(); };
+    m_func     = heap_caps_malloc(sizeof(Func) < 4 ? 4 : sizeof(Func), MALLOC_CAP_32BIT | MALLOC_CAP_INTERNAL);
+    if (m_func)
+      new (m_func) Func(std::move(f));
   }
 
   // denied assignment from Delegate
@@ -518,11 +525,15 @@ struct Delegate {
 private:
 
   void (*m_closure)(void * func, const Params & ...params);
+  void (*m_destroy)(void * func);
   void * m_func;
 
   void cleanUp() {
-    if (m_func)
+    if (m_func) {
+      m_destroy(m_func);
       heap_caps_free(m_func);
+      m_func = nullptr;
+    }
   }
 };
 

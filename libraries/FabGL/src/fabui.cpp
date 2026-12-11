@@ -181,6 +181,43 @@ uiObject::~uiObject()
 // whose handler isn't is dead. (It used to remember the last 64 deleted ones, which a busy desktop outran.)
 static std::unordered_set<void *> & liveHandlers() { static std::unordered_set<void *> s(512); return s; }
 static std::mutex & liveMx() { static std::mutex m; return m; }
+// TidyOS (ESP32-P4): a heap check after every event, while hunting a memory corruption. The first event after
+// which the internal heap is damaged gets named in the log, with the events before it.
+#if CONFIG_IDF_TARGET_ESP32P4
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+bool fabglHandlerIsDead(void * h);
+static struct { uint16_t id; void * dest; uint32_t ot; char frame[24]; } s_evRing[12];
+static int s_evPos = 0;
+static bool s_heapBad = false;
+static void describe(uiEvtHandler * h, uint32_t & ot, char * frame, size_t n)
+{
+  ot = 0; frame[0] = 0;
+  if (!h) return;
+  memcpy(&ot, &h->objectType(), sizeof(uint32_t) < sizeof(uiObjectType) ? sizeof(uint32_t) : sizeof(uiObjectType));
+  if (!h->objectType().uiWindow) return;
+  for (uiWindow * w = (uiWindow *)h; w; w = w->parent())
+    if (w->objectType().uiFrame && ((uiFrame *)w)->title()) { snprintf(frame, n, "%s", ((uiFrame *)w)->title()); return; }
+}
+void fabglHeapWatch(uiEvent const & e)
+{
+  if (s_heapBad) return;
+  auto & r = s_evRing[s_evPos++ % 12];
+  r.id = e.id; r.dest = e.dest;
+  describe(fabglHandlerIsDead(e.dest) ? nullptr : e.dest, r.ot, r.frame, sizeof(r.frame));
+  if (heap_caps_check_integrity(MALLOC_CAP_INTERNAL, true)) return;
+  s_heapBad = true;
+  ESP_LOGE("heapwatch", "the heap is damaged: found right after event %d for %p (type bits %08lx, window \"%s\"). The events before it:",
+           e.id, e.dest, (unsigned long)r.ot, r.frame);
+  for (int i = 11; i >= 1; --i) {
+    auto & q = s_evRing[(s_evPos - 1 - i + 24) % 12];
+    if (q.id) ESP_LOGE("heapwatch", "  event %d for %p (type bits %08lx, window \"%s\")", q.id, q.dest, (unsigned long)q.ot, q.frame);
+  }
+}
+#else
+void fabglHeapWatch(uiEvent const &) {}
+#endif
+
 bool fabglHandlerIsDead(void * h)
 {
   std::lock_guard<std::mutex> lk(liveMx());
@@ -327,6 +364,7 @@ int uiApp::run(BitmappedDisplayController * displayController, Keyboard * keyboa
 
       if (event.dest)
         event.dest->processEvent(&event);
+      fabglHeapWatch(event);
 
       if (event.id == UIEVT_QUIT) {
         exitCode = event.params.exitCode;
@@ -927,6 +965,7 @@ bool uiApp::processModalWindowEvents(ModalWindowState * state, int timeout)
 
     if (event.dest)
       event.dest->processEvent(&event);
+    fabglHeapWatch(event);
 
   }
   return true;
