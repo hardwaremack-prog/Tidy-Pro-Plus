@@ -218,7 +218,7 @@ static void screenTask(void *)
     }
     lastMy = my;
     uint32_t dg = s_kbdDrawGen + kg;
-    if (dg != lastKbdDraw) { lastKbdDraw = dg; if (kbd) kbdDraw(); else kbdButtonDraw(); }
+    if (dg != lastKbdDraw) { lastKbdDraw = dg; if (kbd) kbdDraw(); kbdButtonDraw(); }
     if (!any) continue;
     if (fit == 0) {                                          // sharp: row for row
       for (int y = 0; y < SCREEN_H; ++y) if (dirty[y]) {
@@ -335,10 +335,17 @@ static void touchMap(int rx, int ry, int & px, int & py)
 }
 
 // ---- drawing straight onto the panel (only while the setup runs)
+// (the keyboard draws into a back buffer first - rows s_dstY0.. of the panel - so typing doesn't flicker)
+static uint16_t * s_dst = nullptr;
+static int s_dstY0 = 0, s_dstY1 = LCD_H;
 static void fbRect(int x, int y, int w, int h, uint16_t c)
 {
-  for (int j = y < 0 ? 0 : y; j < y + h && j < LCD_H; ++j)
-    for (int i = x < 0 ? 0 : x; i < x + w && i < LCD_W; ++i) s_fb[(size_t)j * LCD_W + i] = c;
+  uint16_t * fb = s_dst ? s_dst : s_fb;
+  const int y0 = s_dst ? s_dstY0 : 0, y1 = s_dst ? s_dstY1 : LCD_H;
+  for (int j = y < y0 ? y0 : y; j < y + h && j < y1; ++j) {
+    uint16_t * row = fb + (size_t)(j - y0) * LCD_W;
+    for (int i = x < 0 ? 0 : x; i < x + w && i < LCD_W; ++i) row[i] = c;
+  }
 }
 static void fbText(int x, int y, const char * t, int sc, uint16_t c)
 {
@@ -438,7 +445,7 @@ void p4TouchCalibrate() { s_calRequest = true; }
 
 // ============================================================================================ on-screen keyboard
 // Comes up by itself when a text box gets the focus from a touch (not with a USB keyboard plugged in), or with
-// the "Keys" button at the bottom right of the panel; "Hide" puts it away. Keys go in as USB keyboard usages.
+// the keyboard button at the top right of the panel (it shows and hides it); "Hide" on the keyboard puts it away too. Keys go in as USB keyboard usages.
 enum { K_CHAR = 0, K_BKSP, K_ENTER, K_SHIFT, K_PAGE, K_TAB, K_LEFT, K_RIGHT, K_UP, K_DOWN, K_ESC, K_HIDE, K_SPACE, K_DEL };
 struct KbKey { const char * lab; char ch; uint8_t kind; float w; };
 static const KbKey KB0[5][12] = {
@@ -477,6 +484,8 @@ static const uint16_t KB_BG = 0x18E3, KB_FACE = 0x4A69, KB_DARK = 0x3186, KB_HOT
 static void kbdDraw()
 {
   kbdLayout();
+  static uint16_t * back = (uint16_t *)heap_caps_malloc((size_t)LCD_W * KB_H * 2, MALLOC_CAP_SPIRAM);
+  if (back) { s_dst = back; s_dstY0 = KB_Y; s_dstY1 = LCD_H; }
   fbRect(0, KB_Y, LCD_W, KB_H, KB_BG);
   for (int i = 0; i < s_kbCount; ++i) {
     const KbRect & r = s_kbRects[i];
@@ -491,13 +500,24 @@ static void kbdDraw()
     if (tw > r.w - 6) sc = 1, tw = (int)strlen(lab) * 8;
     fbText(r.x + (r.w - tw) / 2, r.y + (r.h - 14 * sc) / 2, lab, sc, KB_INK);
   }
+  if (back) { s_dst = nullptr; memcpy(s_fb + (size_t)KB_Y * LCD_W, back, (size_t)LCD_W * KB_H * 2); }   // all at once
   esp_cache_msync(s_fb + (size_t)KB_Y * LCD_W, (size_t)KB_H * LCD_W * 2, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
 }
-static const int KBTN_X = LCD_W - 100, KBTN_Y = LCD_H - 52, KBTN_W = 94, KBTN_H = 46;   // "Keys": in the right-hand border
+// the keyboard button: always there, top right in the border beside the desktop; shows or hides the keyboard
+static const int KBTN_X = LCD_W - 100, KBTN_Y = 6, KBTN_W = 94, KBTN_H = 70;
+static volatile bool s_kbtnDown = false;
 static void kbdButtonDraw()
 {
-  fbRect(KBTN_X, KBTN_Y, KBTN_W, KBTN_H, KB_DARK);
-  fbText(KBTN_X + (KBTN_W - 32) / 2, KBTN_Y + (KBTN_H - 14) / 2, "Keys", 1, KB_INK);
+  const uint16_t face = s_kbtnDown ? KB_HOT : s_kbdOn ? KB_ACC : KB_DARK;
+  fbRect(KBTN_X, KBTN_Y, KBTN_W, KBTN_H, face);
+  const int gx = KBTN_X + 17, gy = KBTN_Y + 10;            // a little keyboard: 60 x 30, three rows of keys
+  fbRect(gx, gy, 60, 30, KB_INK);
+  fbRect(gx + 2, gy + 2, 56, 26, face);
+  for (int row = 0; row < 2; ++row)
+    for (int k = 0; k < 7; ++k) fbRect(gx + 5 + k * 7 + row * 3, gy + 5 + row * 7, 5, 5, KB_INK);
+  fbRect(gx + 14, gy + 19, 32, 5, KB_INK);                 // (the space bar)
+  const char * lab = s_kbdOn ? "Hide" : "Keys";
+  fbText(KBTN_X + (KBTN_W - 32) / 2, KBTN_Y + 48, lab, 1, KB_INK);
   for (int j = KBTN_Y; j < KBTN_Y + KBTN_H; ++j)
     esp_cache_msync(s_fb + (size_t)j * LCD_W + KBTN_X, KBTN_W * 2, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
 }
@@ -607,7 +627,9 @@ static void touchTask(void *)
       touchMap(b[2] | b[3] << 8, b[4] | b[5] << 8, tx, ty);   // first point (after its track id)
       s_lastTouchMs = millis();
       if (lastBtn == 0 && kbFinger == 0) {                // a new touch: the keyboard, the button, or the desktop
-        if (s_kbdOn && ty >= KB_Y) {
+        if (tx >= KBTN_X && tx < KBTN_X + KBTN_W && ty >= KBTN_Y && ty < KBTN_Y + KBTN_H) {
+          kbFinger = 2; s_kbtnDown = true; s_kbdDrawGen = s_kbdDrawGen + 1;
+        } else if (s_kbdOn && ty >= KB_Y) {
           kbFinger = 1;
           for (int i = 0; i < s_kbCount; ++i) {
             const KbRect & r = s_kbRects[i];
@@ -618,7 +640,7 @@ static void touchTask(void *)
               break;
             }
           }
-        } else if (!s_kbdOn && tx >= KBTN_X && ty >= KBTN_Y) kbFinger = 2;
+        }
       }
       if (kbFinger) continue;
       x = (tx - s_outX) * SCREEN_W / s_outW;
@@ -627,7 +649,7 @@ static void touchTask(void *)
       y = y < 0 ? 0 : y >= SCREEN_H ? SCREEN_H - 1 : y;
     }
     if (n == 0 && kbFinger) {                             // the finger came off the keyboard / the button
-      if (kbFinger == 2) kbdShow(true, false);
+      if (kbFinger == 2) { s_kbtnDown = false; kbdShow(!s_kbdOn, false); s_kbdDrawGen = s_kbdDrawGen + 1; }
       kbFinger = 0;
       if (s_kbdDown >= 0) { s_kbdDown = -1; s_kbdDrawGen = s_kbdDrawGen + 1; }
       continue;
