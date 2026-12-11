@@ -115,7 +115,6 @@ bool ecoActive();                          // power saving: resting right now
 bool ecoWifiNaps();                        // ... and the Wi-Fi radio is napping between beacons
 void ecoPoll();                            // called often by the screen task
 void ecoTouch();                           // a key, a click, a move: wide awake
-void logStacks();                           // apps.cpp: one log line of each task's least free stack
 std::string picturesDir();                // where Pictures and Doodle open and save
 std::string documentsDir();               // default folder for user documents
 bool  sdTurnOn();                          // mount the card now (and from now on); false if not found

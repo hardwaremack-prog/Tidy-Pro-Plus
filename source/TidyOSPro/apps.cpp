@@ -3140,26 +3140,6 @@ static void dirSize(const std::string & path, uint64_t & bytes, int & files, int
   closedir(d);
 }
 
-// One log line with the least stack each task has had free (bytes), every few minutes: the numbers that
-// say which stacks could safely be made smaller.
-void logStacks()
-{
-  UBaseType_t n = uxTaskGetNumberOfTasks();
-  TaskSnapshot_t * snap = (TaskSnapshot_t *)malloc((n + 4) * sizeof(TaskSnapshot_t));
-  if (!snap) return;
-  UBaseType_t tcb = 0;
-  n = uxTaskGetSnapshotAll(snap, n + 4, &tcb);
-  Serial.print("[TidyOS] stack left:");
-  for (UBaseType_t i = 0; i < n; ++i) {
-    TaskHandle_t h = (TaskHandle_t)snap[i].pxTCB;
-    const char * nm = pcTaskGetName(h);
-    if (!strncmp(nm, "IDLE", 4) || !strncmp(nm, "ipc", 3)) continue;
-    Serial.printf(" %s %u", nm, (unsigned)uxTaskGetStackHighWaterMark(h));
-  }
-  Serial.println();
-  free(snap);
-}
-
 static const char * taskInfo(const char * n)
 {
   static const char * const map[][2] = {
@@ -3387,16 +3367,24 @@ public:
   }
 
   void listTasks() {
-    struct TI { TaskHandle_t h; const char * name; UBaseType_t prio; uint32_t stack; eTaskState state; };
-    UBaseType_t n = uxTaskGetNumberOfTasks();
-    std::vector<TaskSnapshot_t> snap(n + 4);
-    UBaseType_t tcb = 0;
+    // everything about each task is copied while the scheduler waits, so a task that ends meanwhile (Nic Sweep's
+    // scan, a download) can't be read after it's gone - that crashed the old stack report in the log
+    struct TI { TaskHandle_t h; char name[16]; UBaseType_t prio; uint32_t stack; eTaskState state; BaseType_t core; };
+    UBaseType_t n = uxTaskGetNumberOfTasks() + 4;
+    std::vector<TaskSnapshot_t> snap(n);
+    std::vector<TI> st(n);
+    UBaseType_t tcb = 0, got = 0;
+    vTaskSuspendAll();
     n = uxTaskGetSnapshotAll(snap.data(), snap.size(), &tcb);
-    std::vector<TI> st;
     for (UBaseType_t i = 0; i < n; ++i) {
       TaskHandle_t h = (TaskHandle_t)snap[i].pxTCB;
-      st.push_back({ h, pcTaskGetName(h), uxTaskPriorityGet(h), (uint32_t)uxTaskGetStackHighWaterMark(h), eTaskGetState(h) });
+      TI & t = st[got++];
+      t.h = h; strlcpy(t.name, pcTaskGetName(h), sizeof(t.name));
+      t.prio = uxTaskPriorityGet(h); t.stack = (uint32_t)uxTaskGetStackHighWaterMark(h); t.state = eTaskGetState(h);
+      t.core = xTaskGetAffinity(h);
     }
+    xTaskResumeAll();
+    st.resize(got);
     std::sort(st.begin(), st.end(), [](const TI & a, const TI & b) { return a.prio > b.prio; });
     std::vector<std::string> l;
     char b[120];
@@ -3406,7 +3394,7 @@ public:
     l.push_back("------------- ---- ----  ----------  --------  ---------------------------");
     static const char * states[] = { "Running", "Ready", "Waiting", "Paused", "Ending", "?" };
     for (size_t i = 0; i < st.size(); ++i) {
-      BaseType_t core = xTaskGetAffinity(st[i].h);
+      BaseType_t core = st[i].core;
       char cs[6];
       if (core == tskNO_AFFINITY) strcpy(cs, "any"); else snprintf(cs, sizeof(cs), "%d", (int)core);
       int sidx = st[i].state <= eDeleted ? st[i].state : 5;

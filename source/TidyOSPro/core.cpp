@@ -1209,7 +1209,6 @@ public:
                                              (unsigned)(millis() / 1000), (unsigned)(gHeapSnap / 1024), (unsigned)(ramBiggest() / 1024),
                                              WiFi.status() == WL_CONNECTED ? "on home Wi-Fi" : "not on home Wi-Fi",
                                              screenApOn() ? WiFi.softAPgetStationNum() : 0, screenViewer() ? "on" : "off");
-        if (m_tick % 300 == 120) logStacks();
         if (m_tick % 50 == 0) repaint(Rect(0, SCREEN_H - BAR_H, SCREEN_W - 1, SCREEN_H - 1));   // the whole bar every 5 s
         {
           // refresh the welcome / pairing hint only when something changed
@@ -2417,35 +2416,10 @@ static void checkUpdateNote()
   remove(SD_MOUNT "/tidyos/update.ver");
 }
 
-// Stack watch (Tidy Pro Plus): every few seconds, look at how much stack each task has never used.
-// Prints a warning on the serial port when a task gets close to the end of its stack, so a crash
-// like "Stack canary watchpoint triggered" can be traced to the task. Also a full table once,
-// half a minute after start-up. Runs on core 1 with a small stack of its own.
+// (The stack watch task and the stack line in the log are gone, as in TidyOS 3.5.15: they had done their job,
+// and a task that ended between the list of tasks and the look at its stack crashed the board inside them -
+// Nic Sweep's scan task on the P4.)
 #include "freertos/task_snapshot.h"
-static void stackWatchTask(void *)
-{
-  uint32_t t0 = millis(); bool told = false;
-  for (;;) {
-    vTaskDelay(pdMS_TO_TICKS(5000));
-    UBaseType_t n = uxTaskGetNumberOfTasks(), tcb = 0;
-    TaskSnapshot_t * snap = (TaskSnapshot_t *)malloc(sizeof(TaskSnapshot_t) * (n + 4));
-    if (!snap) continue;
-    n = uxTaskGetSnapshotAll(snap, n + 4, &tcb);
-    bool all = !told && millis() - t0 > 30000;
-    if (all) { told = true; Serial.println("[TidyOS] stack headroom (bytes never used) per task:"); }
-    for (UBaseType_t i = 0; i < n; ++i) {
-      TaskHandle_t h = (TaskHandle_t)snap[i].pxTCB;
-      uint32_t free_ = (uint32_t)uxTaskGetStackHighWaterMark(h);
-      if (all) Serial.printf("  %-16s %6u\n", pcTaskGetName(h)[0] ? pcTaskGetName(h) : "(no name)", (unsigned)free_);
-      else if (free_ < 600) {
-        const char * nm = pcTaskGetName(h);                 // ESP-IDF's own idle / ipc tasks always run this tight
-        if (strncmp(nm, "IDLE", 4) && strncmp(nm, "ipc", 3))
-          Serial.printf("[TidyOS] stack low: task %s has only %u bytes spare\n", nm[0] ? nm : "(no name)", (unsigned)free_);
-      }
-    }
-    free(snap);
-  }
-}
 
 void oledStatus(const char * msg, int pct);     // oled.cpp
 static void updStatus(const char * msg, int pct)  // update mode: the browser screen, the OLED and the serial port
@@ -2498,9 +2472,6 @@ void setup()
 
   settingsLoad();
   chooseDeskApps();       // which apps go on the desktop (picked in the web flasher)
-#ifndef TIDYOS_V3                       // (a log line for developers: a V3 can't spare the 3 KB)
-  xTaskCreatePinnedToCore(stackWatchTask, "stackwatch", 3072, nullptr, 1, nullptr, 1);
-#endif
   ledSetOn(gSet.ledOn);   // ledBegin ran before the settings were read, so the switch looked "off" to it
 
   bool updMode = updateModeRequested();

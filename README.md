@@ -130,6 +130,15 @@ XIAO ESP32S3, 8 MB (partitions-xiao.csv)
 0x400000  ffat    3.9 MB  the board's file storage
 ```
 
+### 3.6.16: no crash a few minutes after Nic Sweep
+
+* The stack report in the log (and the stack watch behind it) is gone, as it went from TidyOS in 3.5.15: they had done
+  their job, and a task that ended between the list of tasks and the look at its stack - Nic Sweep's scan, here -
+  crashed the board inside them. Task Manager's Tasks tab now copies each task's details while the tasks wait, so
+  the same can't happen there.
+* Nic Sweep reads the board's own MAC address from the network layer instead of asking the Wi-Fi chip from its scan
+  task (on the P4 that goes to the separate Wi-Fi chip, which mustn't be asked from two tasks at once).
+
 ### 3.6.15: TidyOS's changes from 3.5.14 to 3.6.2, on every board
 
 Everything TidyOS (ESP32) gained since 3.5.13, brought over:
