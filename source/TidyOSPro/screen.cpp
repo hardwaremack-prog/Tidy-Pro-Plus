@@ -1412,8 +1412,7 @@ static void screenTask(void *)
         static char hn[24] = "";
         if (!hn[0]) strlcpy(hn, boardHost().c_str(), sizeof(hn));
         IPAddress ip = WiFi.localIP();
-        wifi_ap_record_t ap;
-        const char * ssid = esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? (const char *)ap.ssid : "";
+        const char * ssid = netSsid();                       // (not asked of the Wi-Fi chip from this task)
         int n = snprintf(m, sizeof(m), "\x07%.32s\n%u.%u.%u.%u\n%s", ssid, ip[0], ip[1], ip[2], ip[3], hn);
         if (n > 0 && n < (int)sizeof(m) && strcmp(m + 1, s_sentHome) != 0 && wsQueue((const uint8_t *)m, n))
           strncpy(s_sentHome, m + 1, sizeof(s_sentHome) - 1);

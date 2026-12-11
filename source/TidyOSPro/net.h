@@ -9,6 +9,7 @@ void netSavedList(std::vector<std::string> & out);      // remembered networks, 
 bool netSavedPassword(const std::string & ssid, std::string & pass);
 void netForget(const std::string & ssid);
 bool netConnected();
+const char * netSsid();  // the home Wi-Fi's name while joined ("" when not)
 bool netReachable();     // a browser can reach the board: home Wi-Fi, or its own hotspot
 std::string netJoinProblem();       // why the last join failed, short ("Wrong password?"), or ""
 bool netClockSet();                 // true once the clock has a real time

@@ -167,6 +167,11 @@ void netConnect(const char * ssid, const char * pass)
 }
 
 bool netConnected() { return WiFi.status() == WL_CONNECTED; }
+// the home network's name, noted once when it joins: asking the Wi-Fi chip every second from other tasks
+// (the P4 asks its C6 over a link that isn't safe from two tasks at once) crashed the P4
+static char s_curSsid[33] = "";
+const char * netSsid() { return s_curSsid; }
+
 bool netReachable() { return WiFi.status() == WL_CONNECTED || screenApOn(); }
 
 std::string netStatus()
@@ -176,7 +181,7 @@ std::string netStatus()
   if (!gSet.ssid.length())
     return "Wi-Fi not set up";
   if (WiFi.status() == WL_CONNECTED) {
-    String s = WiFi.SSID() + "  " + WiFi.localIP().toString();
+    String s = String(s_curSsid[0] ? s_curSsid : gSet.ssid.c_str()) + "  " + WiFi.localIP().toString();
     return s.c_str();
   }
   const char * trying = s_nets.empty() ? gSet.ssid.c_str() : s_nets[s_tryIdx % s_nets.size()].ssid.c_str();
@@ -304,6 +309,7 @@ void netTick()
   if (now && !was) {
     // joined: this network goes first next time
     String cur = WiFi.SSID();
+    strlcpy(s_curSsid, cur.length() ? cur.c_str() : gSet.ssid.c_str(), sizeof(s_curSsid));
     if (cur.length() && cur != gSet.ssid) {
       for (auto & e : s_nets) if (e.ssid == cur) {
         SavedNet c = e;                          // (a copy: netsRemember reorders the list)
@@ -317,6 +323,7 @@ void netTick()
   else if (now && !netClockSet() && millis() - lastTry > 30000) { netFixDns(); netApplyClock(); lastTry = millis(); }
   // on the hotspot (at work, in the car) with Wi-Fi set up before: Messages and the Coms mesh start anyway
   if (!now && screenApOn() && gSet.ssid.length() && msgWanted() && !msgStarted()) msgBegin();
+  if (!now && was) s_curSsid[0] = 0;
   was = now;
 }
 
