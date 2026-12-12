@@ -342,15 +342,34 @@ static void sendFile(WiFiClient & c, const std::string & path, bool download, bo
   size_t bsz = 4096;
   uint8_t * buf = (uint8_t *)heap_caps_malloc(bsz, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);   // (internal RAM, not PSRAM)
   if (!buf) { buf = small; bsz = sizeof(small); }
+  // Every piece is read twice and only sent when both reads agree (up to 4 tries, then the last pair's match is
+  // taken). On a board where the card's data line picks up noise from the Wi-Fi radio, single bits came back
+  // flipped now and then - different on every read - and the browser stopped songs as "malformed". Reading
+  // twice costs card time, not Wi-Fi time: the card reads ~10x faster than the Wi-Fi sends here.
+  uint8_t * chk = (buf != small) ? (uint8_t *)heap_caps_malloc(bsz, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) : nullptr;
   long left = to - from + 1;
+  long pos = base + from;
   size_t n;
   uint32_t rest = millis();
+  int fixed = 0;
   while (left > 0 && (n = fread(buf, 1, (size_t)std::min(left, (long)bsz), f)) > 0) {
+    if (chk) {
+      for (int t = 0; t < 4; ++t) {
+        fseek(f, pos, SEEK_SET);
+        if (fread(chk, 1, n, f) != n || memcmp(buf, chk, n) == 0) break;
+        ++fixed;
+        memcpy(buf, chk, n);                        // they differ: take the newer read and check it again
+      }
+      fseek(f, pos + n, SEEK_SET);
+    }
     if (millis() - rest >= 50) { vTaskDelay(1); rest = millis(); }   // (as in receiveFile)
     if (c.write(buf, n) != n) break;
     gNetTx += n;
     left -= n;
+    pos += n;
   }
+  if (fixed) Serial.printf("[TidyOS] file server: %d piece(s) of %s read differently twice - read again (card noise?)\n", fixed, name.c_str());
+  if (chk) free(chk);
   if (buf != small) free(buf);
   fclose(f);
 }

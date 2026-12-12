@@ -153,6 +153,9 @@ install it once from the flasher (ESP32-P4 7" touch, dual boot). "Erase" isn't n
   and then while they tidy up inside, and the stock driver gave up after 0.5 s, so the write failed (uploads stopped
   part way with error 5). It waits up to 2.5 s, as The Shelf has for a long time on the same boards.
 * The file server's 4 KB card buffers come from the chip's own RAM, not PSRAM.
+* Songs and downloads: every 4 KB piece is read from the card twice and only sent once both reads agree (read
+  again if not, logged as "read differently twice"). On the V4 with in-line card wiring, single bits came back
+  flipped now and then, different on every read, and Chrome stopped songs as "malformed stream".
 
 ### 3.6.20: the SD card at 4 MHz (no more damaged songs or failed uploads)
 
