@@ -1715,7 +1715,11 @@ static bool mountSD(int miso, int mosi, int clk, int cs, const char * name)
 {
   s_sdSpi.begin(clk, miso, mosi, cs);
   for (int pin : { miso, mosi, cs }) gpio_pullup_en((gpio_num_t)pin);      // SD lines need pull-ups
-  for (uint32_t hz : { 10000000u, 4000000u, 1000000u }) {
+  // 4 MHz first (was 10): on hand-wired in-line card readers 10 MHz gave bad reads and failed writes once Wi-Fi
+  // was busy - songs arrived with damaged pieces (the browser stopped them: "malformed stream"), uploads failed
+  // with error 5 part way, and once the card dropped out altogether. 4 MHz still reads ~400 KB/s, more than Wi-Fi
+  // moves here, and it has been steady.
+  for (uint32_t hz : { 4000000u, 1000000u }) {
     if (SD.begin(cs, s_sdSpi, hz, SD_MOUNT, 2)) {     // 2 open files at once: each one reserves a 4 KB buffer up front
       gSDWiring = name;
       Serial.printf("[TidyOS] SD card found on %s wiring at %u MHz (%llu MB)\n", name, (unsigned)(hz / 1000000), SD.cardSize() >> 20);

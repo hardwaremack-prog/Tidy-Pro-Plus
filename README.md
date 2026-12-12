@@ -147,6 +147,13 @@ The ESP32-P4 7" board's boot menu is now a full-size touch menu (big tiles: tap 
 The P4's flash layout changed for the third slot (TidyOS Pro 6 MB, The Shelf 3 MB, extra 3.7 MB, files 16 MB), so
 install it once from the flasher (ESP32-P4 7" touch, dual boot). "Erase" isn't needed: Wi-Fi and the touch set-up stay.
 
+### 3.6.20: the SD card at 4 MHz (no more damaged songs or failed uploads)
+
+* On the Heltec V4 with the in-line card wiring, the card at 10 MHz gave bad reads and failed writes while Wi-Fi was
+  busy: two reads of the same part of a song came back different, the browser stopped songs a few seconds in
+  ("malformed stream"), uploads failed part way with error 5, and once the card dropped out until a restart. SD over
+  SPI now starts at 4 MHz (then 1 MHz), which reads about 400 KB/s: still more than the Wi-Fi moves here.
+
 ### 3.6.19: the file server at full speed (no Nagle)
 
 * Songs, downloads and uploads over the file server (port 8081) ran at about 45 KB/s (0.4 Mbit/s): its connections
