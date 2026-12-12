@@ -49,7 +49,7 @@ static uint8_t *     s_prev = nullptr;   // what the browser has, row by row (PS
 static bool          s_rowOk[SCREEN_H];  // false = the browser has nothing for this row yet
 static uint32_t      s_apSince = 0, s_connSince = 0;
 static char          s_sentHome[80];      // last "home Wi-Fi" address sent to this browser
-static char          s_mediaQ[4][300];    // media commands waiting for the page (small ring)
+static char          s_mediaQ[4][400];    // media commands waiting for the page (small ring)
 static volatile uint8_t s_mqW = 0, s_mqR = 0;
 static portMUX_TYPE  s_mqMux = portMUX_INITIALIZER_UNLOCKED;
 static volatile int  s_mState = -1, s_mPos = 0, s_mDur = 0;
@@ -1428,9 +1428,9 @@ static void screenTask(void *)
         wsQueue(&hb, 1);
       }
       while (s_view && s_mqR != s_mqW && outPending() == 0) {
-        static uint8_t mm[224];
-        const char * cmd = s_mediaQ[s_mqR % 4];
-        size_t n = strlen(cmd);
+        static uint8_t mm[sizeof(s_mediaQ[0]) + 1];    // (was 224 bytes for up to 299: a song in a folder with a long
+        const char * cmd = s_mediaQ[s_mqR % 4];        //  name wrote past the end and never reached the browser)
+        size_t n = strnlen(cmd, sizeof(s_mediaQ[0]) - 1);
         mm[0] = 9; memcpy(mm + 1, cmd, n);
         if (!wsQueue(mm, n + 1)) break;
         s_mqR++;

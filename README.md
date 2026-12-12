@@ -147,6 +147,25 @@ The ESP32-P4 7" board's boot menu is now a full-size touch menu (big tiles: tap 
 The P4's flash layout changed for the third slot (TidyOS Pro 6 MB, The Shelf 3 MB, extra 3.7 MB, files 16 MB), so
 install it once from the flasher (ESP32-P4 7" touch, dual boot). "Erase" isn't needed: Wi-Fi and the touch set-up stay.
 
+### 3.6.17: uploading several files at once, and songs that wouldn't play
+
+* **Files page (the Files button at the top of the browser view)**: picking several files to upload went through the
+  first and then sat on the second for good. The file server took one connection at a time and waited on it, and
+  browsers open spare connections early that say nothing: one of those stood in front of the next file's request.
+  It now holds up to 4 connections, answers whichever has a request, and drops silent ones after 4 s (the same way
+  the desktop's own server already worked). The page never waits forever either: an upload or download with no
+  progress for 25 s is tried once more, then the next file goes. The same fix helps songs, which come over the same
+  server in pieces.
+* The file server no longer shuts down under the Files page when the Music window closes: anything asked of it in
+  the last 2 minutes keeps it up. File transfers and songs count as use for power saving (no Wi-Fi naps mid-copy).
+* **Double-clicking a song (or any file) in Files** now opens it. FabGL only counted a double click with both clicks on
+  the very same pixel within 250 ms, which a click from a browser over Wi-Fi, or a tap, rarely manages, so the MP3
+  never opened. A second click on the same row within 0.7 s now counts.
+* A song in a folder with a long name: the "play this" message to the browser was copied into a 224-byte buffer
+  that could be 300 bytes long, so it overran and the song never started. The buffer is now big enough (400).
+* The Music window says so if the link the browser fetches songs over couldn't start (short on memory), instead of
+  sitting silent.
+
 ### 3.6.16: no crash a few minutes after Nic Sweep
 
 * The stack report in the log (and the stack watch behind it) is gone, as it went from TidyOS in 3.5.15: they had done

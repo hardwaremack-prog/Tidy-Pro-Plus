@@ -126,6 +126,7 @@ public:
   static const int RH = 18;
   std::string dir;
   int top = 0, sel = -1, count = 0;
+  int clickRow = -1; uint32_t clickAt = 0, openedAt = 0;   // our own double-click (see the mouse handling)
   bool multi = false;                     // "Select several": clicking a file ticks it (folders still open)
   std::vector<std::string> marked;        // the ticked files' names (in this folder)
   bool isMarked(const std::string & n) { return std::find(marked.begin(), marked.end(), n) != marked.end(); }
@@ -254,8 +255,18 @@ public:
             break;
           }
           if (e->id == UIEVT_DBLCLICK && (isDir || i != sel)) break;   // folders open on the first click
+          // a double click, counted here too: FabGL's needs both clicks at the very same pixel within 250 ms,
+          // which a click from the browser (Wi-Fi delays) or a tap on a phone almost never manages, so
+          // double-clicking a song (or anything) in Files often did nothing. Now: a second click on the same
+          // row within 0.7 s opens it, and FabGL's own double click is ignored if that already happened.
+          bool twice = false;
+          if (e->id == UIEVT_DBLCLICK) twice = millis() - openedAt > 700;
+          else if (!isDir && i == sel && clickRow == i && millis() - clickAt < 700) twice = true;
+          if (e->id == UIEVT_MOUSEBUTTONDOWN) { clickRow = twice ? -1 : i; clickAt = millis(); }
+          if (twice) openedAt = millis();
+          if (e->id == UIEVT_DBLCLICK && !twice) break;
           sel = i; repaint();
-          if (onPick) onPick(nm, isDir, e->id == UIEVT_DBLCLICK);
+          if (onPick) onPick(nm, isDir, twice);
         }
         break;
       }

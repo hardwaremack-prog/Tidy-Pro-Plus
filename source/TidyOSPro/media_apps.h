@@ -610,7 +610,11 @@ public:
   void play(const std::string & p) {
     if (!netReachable()) { gApp->messageBox("Music", "Music plays over Wi-Fi: join your home Wi-Fi in Settings, or use the TidyOS hotspot.", "OK", nullptr, nullptr, uiMessageBoxIcon::Info); return; }
     if (!ramForMedia()) { gApp->messageBox("Music", "Not enough memory to play music. Close an app (a game, say) and try again.", "OK", nullptr, nullptr, uiMessageBoxIcon::Warning); return; }
-    fileServerMediaReady();
+    if (!fileServerMediaReady()) {          // the link the browser fetches the song over couldn't start: say so
+      Serial.printf("[TidyOS] music: the file link didn't start (%uK free, biggest piece %uK)\n", (unsigned)(ramFree() / 1024), (unsigned)(ramBiggest() / 1024));
+      now->setText("Couldn't start the music link. Press Optimize on the taskbar, then try again."); now->repaint();
+      return;
+    }
     playing = p; paused = false;
     lastState = 2;           // ignore "ended" until the browser has started this song (its last report may be the old song's)
     startAt = millis(); stuckSince = 0; lastPos = -1;

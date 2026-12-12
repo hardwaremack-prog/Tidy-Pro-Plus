@@ -18,6 +18,7 @@ static volatile bool s_taskStarted = false;
 #endif
 static WiFiServer s_srv(FILES_PORT);
 static volatile bool s_media = false;
+static volatile uint32_t s_lastReq = 0;   // the last request answered (0 = none yet): the Files page in use keeps it up
 static volatile uint32_t s_lastUse = 0;   // media serving switches itself off after 10 idle minutes     // on for the music player / full-colour pictures
 static bool s_listening = false;
 
@@ -103,17 +104,24 @@ async function ren(p){const o=p.split('/').pop(),n=prompt('New name',o);if(!n||n
 async function mk(){if(cwd=='/'){alert('Open the SD card first');return}if(cwd.startsWith('/flash')){alert("The board's own storage can't have folders. Turn the SD card on in TidyOS (Switches > SD card) for folders.");return}const n=prompt('Folder name');if(!n)return;try{await post('/api/mkdir?path='+encodeURIComponent(cwd+'/'+n));load()}catch(e){alert(e.message)}}
 function up(files){if(cwd=='/'){alert('Open the SD card first');return}let all=[...files],N=all.length,i=-1,ok=0,bad=[],room=free,tot=all.reduce((a,f)=>a+f.size,0),doneB=0,st=all.map(()=>0),why=[];
  // several files: which one it's on, how far the whole batch is, and a list ticking off (st: 0 waiting, 1 copying, 2 done, 3 not copied)
- const draw=(ld)=>{const f=all[i],cur=doneB+(ld||0);let h='<b>File '+(i+1)+' of '+N+':</b> '+esc(f.name)+' <span style="color:#555">'+sz(ld||0)+' of '+sz(f.size)+'</span><div class="bar"><i style="width:'+(f.size?100*(ld||0)/f.size:100)+'%"></i></div>';
+ let rn='';const draw=(ld)=>{const f=all[i],cur=doneB+(st[i]==2?0:ld||0);let h='<b>File '+(i+1)+' of '+N+':</b> '+esc(f.name)+' <span style="color:#555">'+sz(ld||0)+' of '+sz(f.size)+rn+'</span><div class="bar"><i style="width:'+(f.size?100*(ld||0)/f.size:100)+'%"></i></div>';
   if(N>1){h+='All files: '+sz(cur)+' of '+sz(tot)+' ('+(tot?Math.round(100*cur/tot):100)+'%)<div class="bar"><i style="width:'+(tot?100*cur/tot:100)+'%"></i></div><div style="max-height:9em;overflow:auto;font-size:13px;margin-top:4px">'+
    all.map((g,k)=>'<div style="color:'+(st[k]==3?'#a00':st[k]==2?'#060':st[k]==1?'#000':'#777')+'">'+(st[k]==2?'&#10003; ':st[k]==3?'&#10007; ':st[k]==1?'&#9654; ':'&middot; ')+esc(g.name)+(st[k]==3?' ('+esc(why[k]||'')+')':'')+'</div>').join('')+'</div>'}
   $('#prog').innerHTML=h};
  const fail=(m)=>{st[i]=3;why[i]=m;bad.push(all[i].name+' ('+m+')');doneB+=all[i].size};
  const next=()=>{i++;const f=all[i];if(!f){$('#prog').innerHTML='';$('#msg').textContent=(ok?ok+' of '+N+' file'+(N==1?'':'s')+' uploaded. ':'')+(bad.length?'Not uploaded: '+bad.join('; '):'');load();return}
   if(room>=0&&f.size+4096>room){fail('not enough room: '+sz(Math.max(0,room))+' free'+(cwd.startsWith('/flash')?'; turn the SD card on for more':''));next();return}
-  st[i]=1;draw(0);const x=new XMLHttpRequest();
-  x.upload.onprogress=e=>{if(e.lengthComputable)draw(e.loaded)};
-  x.onload=()=>{if(x.status==200){ok++;st[i]=2;doneB+=f.size;if(room>=0)room-=f.size}else fail((x.responseText.match(/"error":"([^"]*)/)||[])[1]||('error '+x.status));draw(st[i]==2?f.size:0);setTimeout(next,300)};
-  x.onerror=()=>{fail('the connection dropped');draw(0);setTimeout(next,1500)};
+  st[i]=1;rn='';draw(0);send1(f,0)};
+ // one file. It never waits forever: no progress for 25 s (or no answer 25 s after the last byte) = stuck, and a
+ // stuck or dropped file is tried once more before going on to the next (it used to sit on the 2nd file for good)
+ const send1=(f,tries)=>{const x=new XMLHttpRequest();let last=Date.now(),over=false;
+  const end=()=>{if(over)return false;over=true;clearInterval(w);return true};
+  const again=(m)=>{if(!end())return;if(tries<1){rn=' (trying it again)';draw(0);setTimeout(()=>send1(f,tries+1),2500)}else{fail(m);draw(0);setTimeout(next,1500)}};
+  const w=setInterval(()=>{if(Date.now()-last>25000){again('TidyOS stopped answering');try{x.abort()}catch(e){}}},1000);
+  x.upload.onprogress=e=>{last=Date.now();if(e.lengthComputable)draw(e.loaded)};
+  x.upload.onload=()=>{last=Date.now()};
+  x.onload=()=>{if(!end())return;if(x.status==200){ok++;st[i]=2;doneB+=f.size;if(room>=0)room-=f.size}else fail((x.responseText.match(/"error":"([^"]*)/)||[])[1]||('error '+x.status));draw(st[i]==2?f.size:0);setTimeout(next,300)};
+  x.onerror=()=>again('the connection dropped');
   x.open('PUT','/api/file?path='+encodeURIComponent(cwd+'/'+f.name));x.send(f)};next()}
 // several files at once: fetched one after another, put together as a plain (stored) ZIP here in the browser
 const T=(()=>{const t=new Uint32Array(256);for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;t[n]=c>>>0}return t})();
@@ -129,11 +137,18 @@ async function walk(dir,rel,out){const j=await (await fetch('/api/list?path='+en
  for(const it of j.items){if(it.d)await walk(dir+'/'+it.n,rel+it.n+'/',out);else out.push({p:dir+'/'+it.n,n:rel+it.n,s:it.s})}return out}
 function save(name,blob){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000)}
 let busy=false;
+// one file, read bit by bit: no new bytes for 25 s = stuck, so it's dropped and tried once more (a download that
+// stalled used to leave "Downloading 1 of 3" up for good)
+async function get1(f,tries){const ac=new AbortController();let last=Date.now();const w=setInterval(()=>{if(Date.now()-last>25000)ac.abort()},1000);
+ try{const r=await fetch('/api/file?path='+encodeURIComponent(f.p),{signal:ac.signal,cache:'no-store'});if(!r.ok)throw new Error(f.n+': '+r.status);
+  const rd=r.body.getReader(),parts=[];let n=0;for(;;){const{done,value}=await rd.read();if(done)break;last=Date.now();parts.push(value);n+=value.length}
+  const d=new Uint8Array(n);let o=0;for(const p of parts){d.set(p,o);o+=p.length}return d}
+ catch(e){if(tries<1){await new Promise(z=>setTimeout(z,2500));return get1(f,tries+1)}throw new Error(f.n+': '+(e.name=='AbortError'?'TidyOS stopped answering':e.message))}
+ finally{clearInterval(w)}}
 async function dl(list){if(busy)return;if(!list.length){$('#dlmsg').textContent='Tick some files or folders first.';return}busy=true;
  const tot=list.reduce((a,f)=>a+f.s,0)||1,t0=Date.now();let done=0;const got=[];
  try{for(let i=0;i<list.length;i++){const f=list[i];$('#dlmsg').textContent='Downloading '+(i+1)+' of '+list.length+': '+f.n+'  ('+sz(done)+' of '+sz(tot)+')';
-   const r=await fetch('/api/file?path='+encodeURIComponent(f.p));if(!r.ok)throw new Error(f.n+': '+r.status);
-   const d=new Uint8Array(await r.arrayBuffer());done+=d.length;got.push({n:f.n,d})}
+   const d=await get1(f,0);done+=d.length;got.push({n:f.n,d})}
   const nm=(cwd.split('/').filter(x=>x).join('-')||'board')+'.zip',s=((Date.now()-t0)/1000).toFixed(0);
   if(got.length==1&&!got[0].n.includes('/'))save(got[0].n,new Blob([got[0].d]));else save(nm,zip(got));
   $('#dlmsg').textContent='Downloaded '+(got.length==1?got[0].n:got.length+' files as '+nm)+' ('+sz(done)+' in '+s+' s). Look in your Downloads.'}
@@ -363,6 +378,7 @@ static void receiveFile(WiFiClient & c, const std::string & path, long len)
 
 static void handle(WiFiClient & c)
 {
+  ecoTouch();                       // a file going to or from the browser (songs too) counts as use: no power-saving naps
   s_rangeStart = s_rangeEnd = -1;
   std::string line, method, target;
   long len = 0;
@@ -432,28 +448,71 @@ static void handle(WiFiClient & c)
 
 static volatile bool s_stopNow = false;   // Optimize: close up now, not after 20 s
 
+// Several connections at once, like the desktop's own server (screen.cpp): browsers open spare connections early and
+// may send nothing on them. Taking one connection at a time and waiting on it, a silent spare stood in front of the
+// next real request - the 2nd file of an upload (or the next piece of a song) then waited behind it, and with a few of
+// those the page looked locked up. Now up to 4 are held, whichever has a request is answered, silent ones go after 4 s.
+struct FPend { WiFiClient c; uint32_t t0 = 0; bool used = false; };
+static FPend s_fp[4];
+static void dropPending() { for (auto & p : s_fp) if (p.used) { p.c.stop(); p.c = WiFiClient(); p.used = false; } }
+
+static bool pollClients()            // true if a request was answered
+{
+  for (int n = 0; n < 4; ++n) {                 // take in what's waiting
+    WiFiClient c = s_srv.available();
+    if (!c) break;
+    int slot = 0; uint32_t oldest = 0xFFFFFFFF;
+    for (int i = 0; i < 4; ++i) {
+      if (!s_fp[i].used) { slot = i; break; }
+      if (s_fp[i].t0 < oldest) { oldest = s_fp[i].t0; slot = i; }
+    }
+    if (s_fp[slot].used) s_fp[slot].c.stop();
+    s_fp[slot].c = c; s_fp[slot].t0 = millis(); s_fp[slot].used = true;
+  }
+  int pick = -1; uint32_t first = 0xFFFFFFFF;
+  for (int i = 0; i < 4; ++i) {
+    auto & p = s_fp[i];
+    if (!p.used) continue;
+    if (p.c.available() > 0) { if (p.t0 < first) { first = p.t0; pick = i; } continue; }
+    if (!p.c.connected() || millis() - p.t0 > 4000) { p.c.stop(); p.c = WiFiClient(); p.used = false; }
+  }
+  if (pick < 0) return false;
+  WiFiClient c = s_fp[pick].c;
+  s_fp[pick].c = WiFiClient(); s_fp[pick].used = false;
+  s_lastUse = s_lastReq = millis();
+  handle(c);
+  s_lastUse = s_lastReq = millis();             // (a big upload can take minutes: count from its end)
+  return true;
+}
+
 static void serverTask(void *)
 {
   uint32_t idleSince = 0;
   for (;;) {
     bool wifi = netReachable();          // home Wi-Fi, or TidyOS's own hotspot (at work, in the car)
-    bool want = s_on || (s_media && millis() - s_lastUse < 600000);
+    // wanted: sharing switched on, music / pictures / the Files page asked for it in the last 10 minutes, or anything
+    // asked of it in the last 2 minutes (closing the Music window no longer pulls it out from under the Files page)
+    bool want = s_on || (s_media && millis() - s_lastUse < 600000) || (s_lastReq && millis() - s_lastReq < 120000);
     // not wanted for 20 s: close up and end the task, giving back its 6 KB stack and the socket
     if (want) idleSince = 0;
     else if (!idleSince) idleSince = millis();
     else if (s_stopNow || millis() - idleSince > 20000) {
       s_stopNow = false;
+      dropPending();
       if (s_listening) { s_srv.end(); s_listening = false; }
       s_taskStarted = false;
       vTaskDelete(nullptr);          // (nothing with a destructor is alive at this point)
     }
     if (want && wifi && !s_listening) { s_srv.begin(); s_listening = true; netMdnsBegin(); }
-    if ((!want || !wifi) && s_listening) { s_srv.end(); s_listening = false; }
+    if ((!want || !wifi) && s_listening) { dropPending(); s_srv.end(); s_listening = false; }
     if (s_listening) {
-      WiFiClient c = s_srv.available();
-      if (c) { s_lastUse = millis(); handle(c); vTaskDelay(1); continue; }   // (a breather between files of a batch)
+      if (pollClients()) { vTaskDelay(1); continue; }   // (a breather between files of a batch)
+      bool waiting = false;
+      for (auto & p : s_fp) waiting |= p.used;
+      vTaskDelay((waiting ? 5 : 20) / portTICK_PERIOD_MS);
+      continue;
     }
-    vTaskDelay((s_listening ? 20 : 500) / portTICK_PERIOD_MS);
+    vTaskDelay(500 / portTICK_PERIOD_MS);
   }
 }
 
