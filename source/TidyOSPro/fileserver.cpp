@@ -6,6 +6,7 @@
 #include <unistd.h>
 #include <atomic>
 #include <errno.h>
+#include <esp_heap_caps.h>
 #include "fileserver.h"
 #include "net.h"
 #include "core.h"
@@ -339,7 +340,7 @@ static void sendFile(WiFiClient & c, const std::string & path, bool download, bo
   // read the card 4 KB at a time (whole sectors: quicker than 1400-byte pieces), 1400 if memory is short
   uint8_t small[1400];
   size_t bsz = 4096;
-  uint8_t * buf = (uint8_t *)malloc(bsz);
+  uint8_t * buf = (uint8_t *)heap_caps_malloc(bsz, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);   // (internal RAM, not PSRAM)
   if (!buf) { buf = small; bsz = sizeof(small); }
   long left = to - from + 1;
   size_t n;
@@ -362,7 +363,7 @@ static void receiveFile(WiFiClient & c, const std::string & path, long len)
   if (!f) { sendErr(c, 500, "Can't write there (is the card full or read-only?)"); return; }
   uint8_t small[1400];                          // 4 KB pieces to the card (whole sectors), 1400 if memory is short
   size_t bsz = 4096;
-  uint8_t * buf = (uint8_t *)malloc(bsz);
+  uint8_t * buf = (uint8_t *)heap_caps_malloc(bsz, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);   // (internal RAM, not PSRAM)
   if (!buf) { buf = small; bsz = sizeof(small); }
   struct Free { uint8_t * b, * s; ~Free() { if (b != s) free(b); } } freeBuf{buf, small};
   long got = 0;

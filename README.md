@@ -147,6 +147,13 @@ The ESP32-P4 7" board's boot menu is now a full-size touch menu (big tiles: tap 
 The P4's flash layout changed for the third slot (TidyOS Pro 6 MB, The Shelf 3 MB, extra 3.7 MB, files 16 MB), so
 install it once from the flasher (ESP32-P4 7" touch, dual boot). "Erase" isn't needed: Wi-Fi and the touch set-up stay.
 
+### 3.6.21: The Shelf's SD driver (uploads no longer fail with error 5)
+
+* TidyOS Pro now builds with The Shelf's copy of the SD library: many cards stay busy for more than half a second now
+  and then while they tidy up inside, and the stock driver gave up after 0.5 s, so the write failed (uploads stopped
+  part way with error 5). It waits up to 2.5 s, as The Shelf has for a long time on the same boards.
+* The file server's 4 KB card buffers come from the chip's own RAM, not PSRAM.
+
 ### 3.6.20: the SD card at 4 MHz (no more damaged songs or failed uploads)
 
 * On the Heltec V4 with the in-line card wiring, the card at 10 MHz gave bad reads and failed writes while Wi-Fi was
