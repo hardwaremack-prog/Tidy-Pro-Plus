@@ -147,6 +147,14 @@ The ESP32-P4 7" board's boot menu is now a full-size touch menu (big tiles: tap 
 The P4's flash layout changed for the third slot (TidyOS Pro 6 MB, The Shelf 3 MB, extra 3.7 MB, files 16 MB), so
 install it once from the flasher (ESP32-P4 7" touch, dual boot). "Erase" isn't needed: Wi-Fi and the touch set-up stay.
 
+### 3.6.19: the file server at full speed (no Nagle)
+
+* Songs, downloads and uploads over the file server (port 8081) ran at about 45 KB/s (0.4 Mbit/s): its connections
+  had Nagle's algorithm on (Arduino's default; the desktop's own server turns it off), so every piece of a reply that
+  wasn't a whole packet waited for the browser's delayed acknowledgement of the one before. It's off now, and files
+  are read and written on the card 4 KB at a time. It should now move a few Mbit/s, about what the board's small
+  stock network buffers allow.
+
 ### 3.6.18: MP3s play (songs with cover pictures), uploads don't loop on "trying it again"
 
 * **MP3s with a cover picture in their tag never played.** Chrome takes the picture for a video and reads 2 MB or more

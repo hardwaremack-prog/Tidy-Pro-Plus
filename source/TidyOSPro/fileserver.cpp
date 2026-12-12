@@ -123,7 +123,9 @@ function up(files){if(cwd=='/'){alert('Open the SD card first');return}let all=[
   // (the last bytes can sit in this computer's network buffer for a while: the board takes them in at its own pace,
   // maybe 40 KB/s, so after "all sent" it gets 30 s plus a second for every 8 KB before it counts as stuck)
   x.upload.onload=()=>{last=Date.now();lim=30000+f.size/8};
-  x.onload=()=>{if(!end())return;if(x.status==200){ok++;st[i]=2;doneB+=f.size;if(room>=0)room-=f.size}else fail((x.responseText.match(/"error":"([^"]*)/)||[])[1]||('error '+x.status));draw(st[i]==2?f.size:0);setTimeout(next,300)};
+  x.onload=()=>{const em=(x.responseText.match(/"error":"([^"]*)/)||[])[1]||('error '+x.status);
+   if(x.status!=200&&x.status!=507&&x.status!=400){again(em);return}   // a write or connection hiccup: once more
+   if(!end())return;if(x.status==200){ok++;st[i]=2;doneB+=f.size;if(room>=0)room-=f.size}else fail((x.responseText.match(/"error":"([^"]*)/)||[])[1]||('error '+x.status));draw(st[i]==2?f.size:0);setTimeout(next,300)};
   x.onerror=()=>again('the connection dropped');
   x.open('PUT','/api/file?path='+encodeURIComponent(cwd+'/'+f.name));x.send(f)};next()}
 // several files at once: fetched one after another, put together as a plain (stored) ZIP here in the browser
@@ -358,10 +360,15 @@ static void receiveFile(WiFiClient & c, const std::string & path, long len)
   std::string tmp = path + ".part";
   FILE * f = fopen(tmp.c_str(), "wb");
   if (!f) { sendErr(c, 500, "Can't write there (is the card full or read-only?)"); return; }
-  uint8_t buf[1400];
+  uint8_t small[1400];                          // 4 KB pieces to the card (whole sectors), 1400 if memory is short
+  size_t bsz = 4096;
+  uint8_t * buf = (uint8_t *)malloc(bsz);
+  if (!buf) { buf = small; bsz = sizeof(small); }
+  struct Free { uint8_t * b, * s; ~Free() { if (b != s) free(b); } } freeBuf{buf, small};
   long got = 0;
   uint32_t last = millis(), rest = millis();
   bool ok = true, full = false;
+  int werr = 0;
   while (got < len) {
     // a big upload arriving fast never waits, so give the rest of core 0 (and the watchdog's idle task)
     // a moment every 50 ms: copying several songs in a row used to trip the task watchdog and restart TidyOS
@@ -369,12 +376,12 @@ static void receiveFile(WiFiClient & c, const std::string & path, long len)
     int av = c.available();
     if (av <= 0) {
       if (!c.connected() || millis() - last > 15000) { ok = false; break; }
-      delay(2);
+      delay(1);
       continue;
     }
-    int r = c.read(buf, std::min((long)sizeof(buf), std::min((long)av, len - got)));
+    int r = c.read(buf, std::min((long)bsz, std::min((long)av, len - got)));
     if (r <= 0) continue;
-    if (fwrite(buf, 1, r, f) != (size_t)r) { ok = false; full = true; break; }
+    if (fwrite(buf, 1, r, f) != (size_t)r) { werr = errno; ok = false; full = true; break; }
     got += r;
     gNetRx += r;
     last = millis();
@@ -383,11 +390,14 @@ static void receiveFile(WiFiClient & c, const std::string & path, long len)
   if (full && c.connected()) {        // the card is full (or a write failed): take in the rest, so the
     uint32_t t0 = millis();                       // browser gets the answer instead of a dropped connection
     while (got < len && c.connected() && millis() - t0 < 60000) {
-      int r = c.read(buf, std::min((long)sizeof(buf), len - got));
+      int r = c.read(buf, std::min((long)bsz, len - got));
       if (r > 0) { got += r; t0 = millis(); } else delay(2);
     }
     remove(tmp.c_str());
-    sendErr(c, 507, "Not enough room for it there");
+    // (it said "not enough room" for any failed write, even with gigabytes free: now the card's real answer)
+    Serial.printf("[TidyOS] upload: writing %s failed after %ld bytes (errno %d)\n", path.c_str(), got, werr);
+    if (werr == ENOSPC) sendErr(c, 507, "Not enough room for it there");
+    else sendErr(c, 500, "The card didn't take it (write error " + std::to_string(werr) + ") - try it again");
     return;
   }
   if (!ok) { remove(tmp.c_str()); sendErr(c, 500, "Upload stopped part way"); return; }
@@ -527,6 +537,9 @@ static void serverTask(void *)
       if (!triedAt || millis() - triedAt > 1000) {
         triedAt = millis();
         s_srv.begin();
+        s_srv.setNoDelay(true);       // (begin() turns it off) no Nagle: each piece goes at once. With it on, a piece
+                                      // smaller than a full packet waited for the browser's (delayed) answer to the
+                                      // last one - songs and downloads crawled at ~45 KB/s instead of megabits
         s_listening = (bool)s_srv;
         if (s_listening) { triedAt = 0; netMdnsBegin(); }
         else { Serial.printf("[TidyOS] file server couldn't open port %d (errno %d) - trying again\n", FILES_PORT, errno); s_srv.end(); }   // (end: a half-made socket is closed, not leaked)
