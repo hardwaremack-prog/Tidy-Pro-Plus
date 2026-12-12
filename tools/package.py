@@ -103,9 +103,10 @@ for b, sfx, ssfx in (('v4', '', ''), ('v4-r8', 'r8', 'r8'), ('v4-mmc', '', 'mmc'
 # ---- Waveshare ESP32-P4-WIFI6-Touch-LCD-7B (ESP32-P4, 32 MB flash, partitions-p4.csv): dual boot, or TidyOS Pro only.
 # Built on arduino-esp32 core 3.x: b-p4 (TidyOS Pro, full build), b-bootp4 (its boot menu), b-shelfp4 (The Shelf,
 # -DSHELF_P4). The P4's bootloader sits at 0x2000 (not 0x0), and its slots are bigger: boot menu 0x10000 (1 MB),
-# TidyOS Pro 0x110000 (7 MB), The Shelf 0x810000 (3.75 MB; the crash dump after it), its web app 0xC10000 (2 MB: the V4's image).
-P4_MENU, P4_TIDY, P4_SHELF, P4_WWW, P4_END = 0x10000, 0x110000, 0x810000, 0xC10000, 0xE10000
-P4_SHELF_SIZE = 0x3C0000
+# TidyOS Pro 0x110000 (6 MB), The Shelf 0x710000 (3 MB), an extra slot for firmware from the card (filled by the
+# boot menu, 0xA10000), the crash dump, The Shelf's web app 0xE00000 (2 MB: the V4's image), then files.
+P4_MENU, P4_TIDY, P4_SHELF, P4_WWW, P4_END = 0x10000, 0x110000, 0x710000, 0xE00000, 0x1000000
+P4_SHELF_SIZE = 0x300000
 s3, boot, shelf = os.path.join(bd, 'b-p4'), os.path.join(bd, 'b-bootp4'), os.path.join(bd, 'b-shelfp4')
 if os.path.exists(os.path.join(s3, 'TidyOSPro.ino.bin')) and os.path.exists(os.path.join(boot, 'TidyBoot.ino.bin')):
     bl = rd(os.path.join(s3, 'TidyOSPro.ino.bootloader.bin'))

@@ -14,6 +14,13 @@
 //
 // Each system sets the board back to start here, so every restart (or power-on) comes back to
 // this menu. Waking from deep sleep skips the countdown and goes straight back to the last one.
+//
+// ESP32-P4 7" board: a full-size touch menu instead (big tiles: tap one). Besides TidyOS Pro and The Shelf it
+// lists every ESP32-P4 firmware file (.bin) in the Boot folder on the microSD card: tapping one copies it into a
+// third slot ("extra", 3.7 MB) and runs it. It runs once: the next restart comes back here (as long as that
+// program doesn't mark itself as good - most Arduino-made programs do, and stay; the web flasher's "Back to the
+// boot menu" button brings the menu back without reinstalling anything). The countdown before it starts the
+// last one used can be set from the menu: 3, 5, 10 or 30 seconds, or wait for a tap.
 #include <Arduino.h>
 #include <Wire.h>
 #include <U8g2lib.h>
@@ -33,6 +40,8 @@
   #define mbedtls_sha256_finish_ret mbedtls_sha256_finish
 #endif
 #include <string>
+#include <vector>
+#include <algorithm>
 
 #if CONFIG_IDF_TARGET_ESP32P4 // Waveshare ESP32-P4-WIFI6-Touch-LCD-7B: no OLED, a 7" touch screen; BOOT button on GPIO 35
   #define TIDYOS_P4 1           // the menu shows on the 7" screen (a big copy of the OLED picture): tap a name
@@ -81,8 +90,32 @@ static bool hasApp(const esp_partition_t * p)
   return m == 0xE9;               // an app image starts with 0xE9
 }
 
+#ifdef TIDYOS_P4
+static const uint16_t P_BLACK = 0x0000, P_FACE = 0x2124, P_INK = p4lcd::FG, P_EDGE = 0x4A69, P_ACCENT = 0x1B5D,
+                      P_DIM = 0x8C71, P_WARN = 0xFD20;
+#define PF_TITLE u8g2_font_helvB24_tf
+#define PF_BTN   u8g2_font_helvB18_tf
+#define PF_INFO  u8g2_font_helvR14_tf
+static void p4Bar(int pct)
+{
+  p4lcd::fill(112, 400, 800, 28, P_EDGE, false);
+  p4lcd::fill(114, 402, 796, 24, P_BLACK, false);
+  if (pct > 0) p4lcd::fill(114, 402, 796 * (pct > 100 ? 100 : pct) / 100, 24, P_ACCENT, false);
+  p4lcd::flush(112, 400, 800, 28);
+}
+#endif
+
 static void screen(const char * a, const char * b = "", const char * c = "", const char * d = "")
 {
+#ifdef TIDYOS_P4                        // the 7" screen: big text, not the OLED picture
+  p4lcd::mirrorOn = false;
+  p4lcd::fill(0, 0, p4lcd::W, p4lcd::H, P_BLACK);
+  p4lcd::text(112, 150, a, PF_TITLE, P_INK, P_BLACK, 2, 800);
+  p4lcd::text(112, 250, b, PF_BTN, P_INK, P_BLACK, 1, 800);
+  p4lcd::text(112, 300, c, PF_INFO, P_DIM, P_BLACK, 1, 800);
+  p4lcd::text(112, 340, d, PF_INFO, P_DIM, P_BLACK, 1, 800);
+  return;
+#endif
   oled.clearBuffer();
   oled.setFont(u8g2_font_6x12_tr);
   oled.drawStr(0, 11, a); oled.drawStr(0, 26, b); oled.drawStr(0, 41, c); oled.drawStr(0, 56, d);
@@ -93,8 +126,12 @@ static void startApp(const esp_partition_t * p, const char * name)
 {
   Serial.printf("[TidyBoot] starting %s\n", name);
   Preferences pr;
-  if (pr.begin("tidyboot", false)) { pr.putString("last", p == s_shelf ? "shelf" : "tidyos"); pr.end(); }
+  if (pr.begin("tidyboot", false)) { pr.putString("last", p == s_shelf ? "shelf" : p == s_tidy ? "tidyos" : (std::string("x:") + name).c_str()); pr.end(); }
   screen("Starting", name);
+  // otadata cleared first: if what starts never marks itself as good, the next restart finds no other choice
+  // there and comes back to this menu (the "extra" slot's programs run once that way)
+  if (const esp_partition_t * od = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA, nullptr))
+    esp_partition_erase_range(od, 0, od->size);
   esp_ota_set_boot_partition(p);
   delay(300);
   ESP.restart();
@@ -155,7 +192,12 @@ static bool install(fs::File & f, const esp_partition_t * p, const char * name)
     done += n;
     if (PIN_LED >= 0) digitalWrite(PIN_LED, (millis() / 80) & 1);
     int pct = done * 100 / size;
+#ifdef TIDYOS_P4
+    if (lastPct < 0) screen("Installing", name, "", "Don't unplug it");
+    if (pct != lastPct) { lastPct = pct; p4Bar(pct); }
+#else
     if (pct != lastPct) { lastPct = pct; char b[24]; snprintf(b, sizeof(b), "%d%%", pct); screen("Installing", name, b, "Don't unplug it"); }
+#endif
   }
   bool ok = esp_ota_end(h) == ESP_OK;
   if (PIN_LED >= 0) digitalWrite(PIN_LED, LOW);
@@ -241,6 +283,235 @@ static void drawMenu(int sel, int secsLeft)
   oled.sendBuffer();
 }
 
+#ifdef TIDYOS_P4
+// ---------------------------------------------------------------------------------------------------------------
+// The ESP32-P4's touch menu: TidyOS Pro, The Shelf, and the .bin files in the card's Boot folder.
+static const esp_partition_t * s_extra = nullptr;
+
+struct Entry { std::string label, sub, file; int kind; size_t fileSize; time_t when; };   // kind 0 TidyOS, 1 Shelf, 2 file
+static std::vector<Entry> s_list;
+
+// how long the app image inside a .bin file really is (a merged file has a lot more after it), and where it starts
+struct BinInfo { size_t off = 0, len = 0; std::string why; };
+static BinInfo checkBin(fs::File & f, size_t slot)
+{
+  BinInfo r;
+  uint8_t h[24];
+  f.seek(0);
+  if (f.read(h, 24) != 24) { r.why = "it's empty"; return r; }
+  if (h[0] != 0xE9 && f.size() > 0x10000 + 24) { f.seek(0x10000); f.read(h, 24); r.off = 0x10000; }   // a merged file: the app at 0x10000
+  if (h[0] != 0xE9) { r.why = "it isn't a firmware file"; return r; }
+  int chip = h[12] | h[13] << 8;
+  if (chip != 0x12) { r.why = "it's made for a different chip, not the ESP32-P4"; return r; }
+  size_t pos = 24;
+  for (int s = 0; s < h[1]; ++s) {                       // each piece: 8 bytes (where it loads, how long), then the piece
+    uint8_t sh[8];
+    f.seek(r.off + pos);
+    if (f.read(sh, 8) != 8) { r.why = "it's cut short"; return r; }
+    pos += 8 + (sh[4] | sh[5] << 8 | sh[6] << 16 | (uint32_t)sh[7] << 24);
+    if (r.off + pos > f.size()) { r.why = "it's cut short"; return r; }
+  }
+  pos = (pos + 1 + 15) & ~(size_t)15;                    // the checksum byte, rounded up to 16
+  if (h[23]) pos += 32;                                  // and its SHA-256
+  r.len = pos;
+  if (r.off + r.len > f.size()) { r.why = "it's cut short"; return r; }
+  if (r.len > slot) { char b[90]; snprintf(b, sizeof(b), "it's too big: %.1f MB (the slot holds %.1f MB)", r.len / 1048576.0, slot / 1048576.0); r.why = b; }
+  return r;
+}
+
+static void findBins()
+{
+  if (!s_card || !s_extra) return;
+  for (const char * dir : { "/Boot", "/boot", "/BOOT" }) {
+    File d = s_cardFs->open(dir);
+    if (!d || !d.isDirectory()) continue;
+    for (File f = d.openNextFile(); f && s_list.size() < 40; f = d.openNextFile()) {
+      std::string n = f.name();
+      size_t sl = n.find_last_of('/'); if (sl != std::string::npos) n = n.substr(sl + 1);
+      if (f.isDirectory() || n.empty() || n[0] == '.' || n.size() < 5) continue;
+      std::string ext = n.substr(n.size() - 4); for (auto & c : ext) c = tolower(c);
+      if (ext != ".bin") continue;
+      char sub[80]; snprintf(sub, sizeof(sub), "From the SD card - %.1f MB - runs once, then back here", f.size() / 1048576.0);
+      s_list.push_back({ n.substr(0, n.size() - 4), sub, std::string(dir) + "/" + n, 2, (size_t)f.size(), f.getLastWrite() });
+    }
+    break;
+  }
+}
+
+static std::string partSha(const esp_partition_t * p)
+{
+  uint8_t h[32];
+  if (esp_partition_get_sha256(p, h) != ESP_OK) return "";   // (also says no when there's no good app there)
+  return hexOf(h);
+}
+
+static void runFile(const Entry & e)
+{
+  Preferences pr;
+  std::string have, want = e.file + "|" + std::to_string(e.fileSize) + "|" + std::to_string((long long)e.when);
+  if (pr.begin("tidyboot", true)) { have = pr.getString("xwhat", "").c_str(); std::string sha = pr.getString("xsha", "").c_str(); pr.end();
+    if (have == want && !sha.empty() && partSha(s_extra) == sha) startApp(s_extra, e.label.c_str()); }   // already in the slot
+  File f = s_cardFs->open(e.file.c_str(), FILE_READ);
+  if (!f) { screen("Couldn't open", e.label.c_str(), "Is the card still in?"); delay(4000); ESP.restart(); }
+  BinInfo bi = checkBin(f, s_extra->size);
+  if (!bi.why.empty()) { f.close(); screen("Can't run that one", e.label.c_str(), ("Because " + bi.why + ".").c_str(), "Back to the menu in a moment..."); delay(6000); ESP.restart(); }
+  Serial.printf("[TidyBoot] installing %s into the extra slot (%u bytes at %u)\n", e.file.c_str(), (unsigned)bi.len, (unsigned)bi.off);
+  esp_ota_handle_t h;
+  bool ok = esp_ota_begin(s_extra, bi.len, &h) == ESP_OK;
+  static uint8_t buf[4096];
+  size_t done = 0; int lastPct = -1;
+  f.seek(bi.off);
+  while (ok && done < bi.len) {
+    int n = f.read(buf, std::min(sizeof(buf), bi.len - done));
+    if (n <= 0 || esp_ota_write(h, buf, n) != ESP_OK) { esp_ota_abort(h); ok = false; break; }
+    done += n;
+    int pct = done * 100 / bi.len;
+    if (lastPct < 0) screen("Installing", e.label.c_str(), "From the SD card into the extra slot", "Don't unplug it");
+    if (pct != lastPct) { lastPct = pct; p4Bar(pct); }
+  }
+  f.close();
+  if (ok) ok = esp_ota_end(h) == ESP_OK;                 // (checks the image)
+  if (!ok) { if (pr.begin("tidyboot", false)) { pr.remove("xwhat"); pr.end(); }
+             screen("That didn't go in", e.label.c_str(), "The file may be damaged.", "Back to the menu in a moment..."); delay(5000); ESP.restart(); }
+  if (pr.begin("tidyboot", false)) { pr.putString("xwhat", want.c_str()); pr.putString("xsha", partSha(s_extra).c_str()); pr.end(); }
+  startApp(s_extra, e.label.c_str());
+}
+
+static void runEntry(const Entry & e)
+{
+  if (e.kind == 0) startApp(s_tidy, "TidyOS Pro");
+  else if (e.kind == 1) startApp(s_shelf, "The Shelf");
+  else runFile(e);
+}
+
+// ---- drawing
+static const int ROWS = 5, L_X = 40, L_Y = 92, L_H = 80, TW_FULL = 944, TW_SCROLL = 832;
+static const p4lcd::Btn bUp = { 892, 92, 92, 190 }, bDown = { 892, 298, 92, 190 }, bCount = { 664, 512, 320, 66 };
+static const int CHOICES[] = { 3, 5, 10, 30, 0 };         // countdown seconds (0: wait for a tap)
+
+static p4lcd::Btn tileRect(int row) { return { L_X, L_Y + row * L_H, (int)s_list.size() > ROWS ? TW_SCROLL : TW_FULL, L_H - 10 }; }
+static void drawTile(int i, int top, int sel, bool pressed)
+{
+  int row = i - top;
+  if (row < 0 || row >= ROWS || i >= (int)s_list.size()) return;
+  p4lcd::Btn b = tileRect(row);
+  uint16_t face = pressed ? P_INK : i == sel ? P_ACCENT : P_FACE, ink = pressed ? P_BLACK : P_INK;
+  p4lcd::fill(b.x, b.y, b.w, b.h, i == sel ? P_INK : P_EDGE, false);
+  p4lcd::fill(b.x + 3, b.y + 3, b.w - 6, b.h - 6, face, false);
+  p4lcd::flush(b.x, b.y, b.w, b.h);
+  p4lcd::text(b.x + 24, b.y + 10, s_list[i].label.c_str(), PF_BTN, ink, face, 1, b.w - 48);
+  p4lcd::text(b.x + 24, b.y + 42, s_list[i].sub.c_str(), PF_INFO, pressed ? P_BLACK : P_DIM, face, 1, b.w - 48);
+}
+static void drawCountBtn(int cd, bool pressed)
+{
+  char t[40];
+  if (cd) snprintf(t, sizeof(t), "Countdown: %d s", cd); else snprintf(t, sizeof(t), "Countdown: off");
+  p4lcd::button(bCount, t, PF_BTN, pressed ? P_INK : P_FACE, pressed ? P_BLACK : P_INK, P_EDGE);
+}
+static void drawCount(int sel, int cd, int msLeft)
+{
+  p4lcd::fill(40, 512, 600, 66, P_BLACK, false);
+  char t[120];
+  if (cd) snprintf(t, sizeof(t), "Starting %s in %d s", s_list[sel].label.c_str(), (msLeft + 999) / 1000);
+  else snprintf(t, sizeof(t), "Tap one to start it");
+  p4lcd::text(40, 516, t, PF_BTN, P_INK, P_BLACK, 1, 600);
+  if (cd) {
+    p4lcd::fill(40, 556, 600, 14, P_EDGE, false);
+    p4lcd::fill(42, 558, 596, 10, P_BLACK, false);
+    p4lcd::fill(42, 558, 596 * msLeft / (cd * 1000), 10, P_ACCENT, false);
+  }
+  p4lcd::flush(40, 512, 600, 66);
+}
+static void drawAll(int top, int sel, int cd)
+{
+  p4lcd::fill(0, 0, p4lcd::W, p4lcd::H, P_BLACK);
+  p4lcd::text(40, 22, "Start which one?", PF_TITLE, P_INK, P_BLACK, 1, 900);
+  for (int i = top; i < top + ROWS; ++i) drawTile(i, top, sel, false);
+  if ((int)s_list.size() > ROWS) {
+    p4lcd::button(bUp, "Up", PF_BTN, top > 0 ? P_FACE : P_BLACK, top > 0 ? P_INK : P_EDGE, P_EDGE);
+    p4lcd::button(bDown, "Down", PF_BTN, top + ROWS < (int)s_list.size() ? P_FACE : P_BLACK, top + ROWS < (int)s_list.size() ? P_INK : P_EDGE, P_EDGE);
+  }
+  drawCountBtn(cd, false);
+}
+
+static void p4Menu(const String & last)
+{
+  if (hasApp(s_tidy)) s_list.push_back({ "TidyOS Pro", "The desktop: apps, games, Builder, files and the web", "", 0, 0, 0 });
+  if (hasApp(s_shelf)) s_list.push_back({ "The Shelf", "Files, music and messages for your home network", "", 1, 0, 0 });
+  findBins();
+  if (s_list.empty()) { screen("Nothing to start", "", "Install from the TidyOS Pro web page,", "or put ESP32-P4 .bin files in a Boot folder on the card"); for (;;) delay(1000); }
+  if (s_list.size() == 1 && s_list[0].kind != 2) runEntry(s_list[0]);   // only one system and no files: no need to ask
+
+  int sel = 0;
+  for (size_t i = 0; i < s_list.size(); ++i) {
+    const Entry & e = s_list[i];
+    if ((e.kind == 0 && last == "tidyos") || (e.kind == 1 && last == "shelf") || (e.kind == 2 && last == ("x:" + e.label).c_str())) sel = i;
+  }
+  Preferences pr;
+  int cd = 5;
+  if (pr.begin("tidyboot", true)) { cd = pr.getInt("countdown", 5); pr.end(); }
+  int top = sel >= ROWS ? sel - ROWS + 1 : 0;
+  drawAll(top, sel, cd);
+  uint32_t t0 = millis(), downAt = 0;
+  bool wasDown = digitalRead(PIN_PRG) == LOW, fingerWas = false;
+  int pressed = -1;                     // -1 none, 0.. a tile, 100 up, 101 down, 102 countdown
+  int lastShown = -1;
+  for (;;) {
+    int msLeft = cd ? cd * 1000 - (int)(millis() - t0) : 1;
+    if (cd && msLeft <= 0) break;
+    if (cd && msLeft / 100 != lastShown) { lastShown = msLeft / 100; drawCount(sel, cd, msLeft); }
+    else if (!cd && lastShown != -2) { lastShown = -2; drawCount(sel, cd, 0); }
+    // the BOOT button: a short press moves down the list, held for a second starts the one picked
+    bool down = digitalRead(PIN_PRG) == LOW;
+    if (down && !wasDown) downAt = millis();
+    if (down && downAt && millis() - downAt > 1000) break;
+    if (!down && wasDown && downAt && millis() - downAt < 1000) {
+      int old = sel; sel = (sel + 1) % s_list.size(); t0 = millis();
+      if (sel < top || sel >= top + ROWS) { top = sel < top ? sel : sel - ROWS + 1; drawAll(top, sel, cd); }
+      else { drawTile(old, top, sel, false); drawTile(sel, top, sel, false); }
+      lastShown = -1;
+    }
+    if (!down) downAt = 0;
+    wasDown = down;
+    // the touch screen: a tap starts a tile (when the finger lifts on it)
+    int px, py;
+    bool finger = p4lcd::touchPanel(px, py);
+    if (finger && !fingerWas) {
+      pressed = -1;
+      for (int r = 0; r < ROWS && top + r < (int)s_list.size(); ++r) if (p4lcd::inBtn(tileRect(r), px, py)) pressed = top + r;
+      if ((int)s_list.size() > ROWS && p4lcd::inBtn(bUp, px, py) && top > 0) pressed = 100;
+      if ((int)s_list.size() > ROWS && p4lcd::inBtn(bDown, px, py) && top + ROWS < (int)s_list.size()) pressed = 101;
+      if (p4lcd::inBtn(bCount, px, py)) pressed = 102;
+      if (pressed >= 0 && pressed < 100) drawTile(pressed, top, sel, true);
+      if (pressed == 102) drawCountBtn(cd, true);
+    }
+    if (!finger && fingerWas && pressed >= 0) {
+      int p = pressed; pressed = -1;
+      bool on = false;
+      if (p < 100) on = p4lcd::inBtn(tileRect(p - top), px, py);
+      else on = p4lcd::inBtn(p == 100 ? bUp : p == 101 ? bDown : bCount, px, py);
+      if (p < 100) {
+        if (on) { sel = p; drawTile(p, top, sel, true); runEntry(s_list[p]); }
+        drawTile(p, top, sel, false);
+      } else if (p == 100 && on) { top = std::max(0, top - ROWS); drawAll(top, sel, cd); }
+      else if (p == 101 && on) { top = std::min((int)s_list.size() - ROWS, top + ROWS); drawAll(top, sel, cd); }
+      else if (p == 102) {
+        if (on) {
+          int k = 0; while (k < 4 && CHOICES[k] != cd) ++k;
+          cd = CHOICES[(k + 1) % 5];
+          if (pr.begin("tidyboot", false)) { pr.putInt("countdown", cd); pr.end(); }
+        }
+        drawCountBtn(cd, false);
+      }
+      t0 = millis(); lastShown = -1;    // a touch starts the count again
+    }
+    fingerWas = finger;
+    delay(15);
+  }
+  runEntry(s_list[sel]);
+}
+#endif
+
 void setup()
 {
   Serial.begin(115200);
@@ -261,6 +532,9 @@ void setup()
 
   s_tidy  = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY, "tidyos");
   s_shelf = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY, "shelf");
+#ifdef TIDYOS_P4
+  s_extra = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY, "extra");
+#endif
 
   // updates first (the card in either wiring; The Shelf may keep its update in internal storage)
 #if defined(TIDYOS_P4)
@@ -277,17 +551,22 @@ void setup()
   shelfUpdate();
 
   bool haveT = hasApp(s_tidy), haveS = hasApp(s_shelf);
+#ifndef TIDYOS_P4                       // (the P4's menu also has the card's .bin files: it decides for itself)
   if (!haveT && !haveS) { screen("No system installed", "", "Install from the", "TidyOS Pro web page"); for (;;) delay(1000); }
   if (haveT != haveS) startApp(haveT ? s_tidy : s_shelf, haveT ? "TidyOS Pro" : "The Shelf");
+#endif
 
   Preferences pr;
   String last = "tidyos", once = "";
   if (pr.begin("tidyboot", false)) { last = pr.getString("last", "tidyos"); once = pr.getString("once", ""); if (once.length()) pr.remove("once"); pr.end(); }
-  if (once == "shelf") startApp(s_shelf, "The Shelf");               // asked for from the other system ("Switch to ...")
-  if (once == "tidyos") startApp(s_tidy, "TidyOS Pro");
+  if (once == "shelf" && haveS) startApp(s_shelf, "The Shelf");     // asked for from the other system ("Switch to ...")
+  if (once == "tidyos" && haveT) startApp(s_tidy, "TidyOS Pro");
   int sel = last == "shelf" ? 1 : 0;
-  if (esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_UNDEFINED)     // woken from deep sleep: back to where it was
+  if (esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_UNDEFINED && (sel ? haveS : haveT))   // woken from deep sleep: back to where it was
     startApp(sel ? s_shelf : s_tidy, sel ? "The Shelf" : "TidyOS Pro");
+#ifdef TIDYOS_P4
+  p4Menu(last);
+#endif
 
   uint32_t t0 = millis(), downAt = 0;
   bool wasDown = digitalRead(PIN_PRG) == LOW;                        // still held from waking it: ignore until let go

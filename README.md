@@ -130,6 +130,23 @@ XIAO ESP32S3, 8 MB (partitions-xiao.csv)
 0x400000  ffat    3.9 MB  the board's file storage
 ```
 
+### P4 boot menu: a touch menu, and other firmware from the SD card
+
+The ESP32-P4 7" board's boot menu is now a full-size touch menu (big tiles: tap one):
+
+* **TidyOS Pro** and **The Shelf**, as before, with the last one used picked.
+* **Any ESP32-P4 firmware (.bin) in a folder called `Boot` on the microSD card.** Tap one and the menu copies it into
+  a third slot (3.7 MB) and starts it; the next time it's the same file it starts straight away. Plain app images
+  and "merged" images (the app at 0x10000) both work; one made for another chip, cut short or too big is refused
+  with a reason. It runs once: the next restart comes back to the menu - unless that program marks itself as good
+  (most programs made with Arduino do, and then keep starting). The flasher's **Back to the boot menu** button
+  brings the menu back without reinstalling or losing anything.
+* **Countdown**, set from the menu: 3, 5, 10 or 30 seconds before it starts the one picked, or off (wait for a tap).
+* The BOOT button still works: a short press moves down the list, held for a second starts the one picked.
+
+The P4's flash layout changed for the third slot (TidyOS Pro 6 MB, The Shelf 3 MB, extra 3.7 MB, files 16 MB), so
+install it once from the flasher (ESP32-P4 7" touch, dual boot). "Erase" isn't needed: Wi-Fi and the touch set-up stay.
+
 ### 3.6.16: no crash a few minutes after Nic Sweep
 
 * The stack report in the log (and the stack watch behind it) is gone, as it went from TidyOS in 3.5.15: they had done

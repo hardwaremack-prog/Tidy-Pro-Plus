@@ -187,6 +187,7 @@ details.classic{margin-top:14px}details.classic summary{cursor:pointer;color:var
           </select></label>
         <label class="row p4r"><input type="checkbox" id="p4Erase"><span class="nm">Erase the whole board first<small>Wipes the files kept on the board (not the microSD card). Tick it the first time, or if it acts up after installing.</small></span></label>
         <button class="btn big" id="p4Go">Install on the ESP32-P4</button>
+        <button class="btn alt" id="p4Menu" style="margin-left:8px" title="For a program from the card's Boot folder that keeps starting instead of the menu">Back to the boot menu</button>
         <div class="fb-status" id="p4Status" hidden><div class="fb-bar"><div id="p4Fill"></div></div><div id="p4Msg"></div></div>
         <details style="margin-top:10px"><summary class="muted">What it's doing (log)</summary><pre id="p4Log" class="con-out" style="height:200px"></pre></details>
         <p class="muted" style="margin-top:10px">No port in the list, or it can't connect: hold <b>BOOT</b>, tap <b>RST</b>, let go of BOOT, then click Install again. Other installer (ESP Web Tools, always 115,200): <esp-web-install-button manifest="manifest-pro-p4-dual.json"><button slot="activate" class="btn alt sm">dual boot</button></esp-web-install-button> <esp-web-install-button manifest="manifest-pro-p4-install.json"><button slot="activate" class="btn alt sm">TidyOS Pro only</button></esp-web-install-button></p>
@@ -1468,6 +1469,28 @@ $p('p4Go').onclick = async () => {
     p4Say(`<b>Install didn't finish.</b> ${last ? (last.message || last) : ''}${hint} <span class="muted">(The log below says what happened.)</span>`);
   } catch (e) {
     p4Say(`<b>Install didn't start.</b> ${e.message || e}`);
+  } finally {
+    p4Busy = false; $p('p4Go').disabled = false;
+  }
+};
+
+// "Back to the boot menu": clears which slot starts (otadata, 0xE000-0xFFFF), so the next start is the boot menu.
+// For a program run from the card's Boot folder that marked itself as good and keeps starting. Nothing else changes.
+$p('p4Menu').onclick = async () => {
+  if (p4Busy) return;
+  if (!('serial' in navigator)) { p4Say('This needs <b>Chrome</b> or <b>Edge</b> on a computer.'); return; }
+  let port;
+  try { port = await navigator.serial.requestPort(); } catch (_) { return; }
+  p4Busy = true; $p('p4Go').disabled = true; $p('p4Log').textContent = '';
+  const files = [{ data: new Uint8Array(0x2000).fill(0xff), address: 0xE000 }];
+  try {
+    let done = false, last;
+    for (const baud of [460800, 115200]) {
+      try { await flashAt(port, baud, files, { todo: false }); done = true; break; }
+      catch (e) { last = e; p4Log(`Failed at ${baud} baud: ${e.message || e}`); if (e instanceof P4Fatal) break; }
+    }
+    p4Say(done ? '<b>Done.</b> The board is restarting into its boot menu.'
+               : `<b>That didn't work.</b> ${last ? (last.message || last) : ''} Hold <b>BOOT</b>, tap <b>RST</b>, let go of BOOT, then try again.`, done ? 100 : 0);
   } finally {
     p4Busy = false; $p('p4Go').disabled = false;
   }

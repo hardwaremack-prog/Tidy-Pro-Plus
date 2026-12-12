@@ -46,19 +46,20 @@ for v in $TARGETS; do
     cp source/TidyOSPro/partitions-p4.csv "$B/src-p4/TidyOSPro/partitions.csv"
     cp source/TidyOSPro/partitions-p4.csv "$B/src-p4/TidyBoot/partitions.csv"
     F="espressif:esp32:esp32p4:ChipVariant=postv3,PSRAM=enabled,FlashSize=32M,FlashMode=qio,USBMode=hwcdc,CDCOnBoot=default,PartitionScheme=custom"
-    ARDUINO_DIRECTORIES_USER="$P4U" arduino-cli compile --fqbn "$F" --library "$PWD/libraries/FabGL" --library "$PWD/libraries/Sqlite3Esp32" \
+    PT=(); command -v ctags >/dev/null && PT=(--build-property "runtime.tools.ctags.path=$(dirname "$(command -v ctags)")")
+    ARDUINO_DIRECTORIES_USER="$P4U" arduino-cli compile "${PT[@]}" --fqbn "$F" --library "$PWD/libraries/FabGL" --library "$PWD/libraries/Sqlite3Esp32" \
       --build-property "compiler.cpp.extra_flags=-DTIDYOS_HTML5 -DTIDYOS_P4 -DTIDY_ALL_APPS=1" \
       --build-property "compiler.c.elf.extra_flags=-Wl,--wrap=ff_disk_read -Wl,--wrap=ff_disk_write" \
-      --build-property "upload.maximum_size=7340032" --build-path "$B/b-p4" "$B/src-p4/TidyOSPro"
-    ARDUINO_DIRECTORIES_USER="$P4U" arduino-cli compile --fqbn "$F" --build-property "compiler.cpp.extra_flags=-DTIDYOS_P4" \
+      --build-property "upload.maximum_size=6291456" --build-path "$B/b-p4" "$B/src-p4/TidyOSPro"
+    ARDUINO_DIRECTORIES_USER="$P4U" arduino-cli compile "${PT[@]}" --fqbn "$F" --build-property "compiler.cpp.extra_flags=-DTIDYOS_P4" \
       --build-property "upload.maximum_size=1048576" --build-path "$B/b-bootp4" "$B/src-p4/TidyBoot"
     [ -n "${SKIP_SHELF:-}" ] && continue
     # The Shelf for the P4 (-DSHELF_P4): its screen pages on the 7" panel, the board's microSD slot, no radio
     rm -rf "$B/src-shelfp4"; mkdir -p "$B/src-shelfp4"; cp -a source/ShelfDual/ShelfV4 "$B/src-shelfp4/"
     cp source/TidyOSPro/partitions-p4.csv "$B/src-shelfp4/ShelfV4/partitions.csv"
-    ARDUINO_DIRECTORIES_USER="$P4U" arduino-cli compile --fqbn "$F" --library "$PWD/source/ShelfDual/libraries/AsyncTCP" \
+    ARDUINO_DIRECTORIES_USER="$P4U" arduino-cli compile "${PT[@]}" --fqbn "$F" --library "$PWD/source/ShelfDual/libraries/AsyncTCP" \
       --build-property "compiler.cpp.extra_flags=-DCONFIG_ASYNC_TCP_RUNNING_CORE=0 -DCONFIG_ASYNC_TCP_STACK_SIZE=16384 -DCONFIG_ASYNC_TCP_QUEUE_SIZE=256 -DSHELF_DUALBOOT -DSHELF_P4" \
-      --build-property "upload.maximum_size=3932160" --build-path "$B/b-shelfp4" "$B/src-shelfp4/ShelfV4"
+      --build-property "upload.maximum_size=3145728" --build-path "$B/b-shelfp4" "$B/src-shelfp4/ShelfV4"
     continue
   fi
   psram=enabled; sfx=""; flash=16M; xf=""; SK=source/TidyOSPro; BK=source/TidyBoot; usb="USBMode=hwcdc,CDCOnBoot=cdc"; maxapp=3145728
