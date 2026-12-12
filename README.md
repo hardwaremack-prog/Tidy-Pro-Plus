@@ -147,6 +147,21 @@ The ESP32-P4 7" board's boot menu is now a full-size touch menu (big tiles: tap 
 The P4's flash layout changed for the third slot (TidyOS Pro 6 MB, The Shelf 3 MB, extra 3.7 MB, files 16 MB), so
 install it once from the flasher (ESP32-P4 7" touch, dual boot). "Erase" isn't needed: Wi-Fi and the touch set-up stay.
 
+### 3.6.18: MP3s play (songs with cover pictures), uploads don't loop on "trying it again"
+
+* **MP3s with a cover picture in their tag never played.** Chrome takes the picture for a video and reads 2 MB or more
+  of the song before it starts; at the board's ~45 KB/s that was 30-60 s, and TidyOS gave up on each song after
+  10-15 s and went to the next (the light flickering away with the card reads, no sound). When the browser's player
+  asks for a song (`?a=1`), the board now leaves the ID3 tag out, so it starts in about a second. The page also tells
+  TidyOS when a song is still loading ("getting ready"), and the Music window waits up to a minute for it.
+* The Files page's upload watchdog (3.6.17) counted a file as stuck 25 s after the browser had handed over its last
+  byte, but those bytes can sit in the computer's network buffer while the board takes them in at its own pace, so
+  bigger files went round "trying it again". It now allows 30 s plus a second for every 8 KB after that point.
+* The file server: if opening its port failed for a moment (no free socket), it was marked as listening anyway and
+  port 8081 stayed dead until a restart; now it tries again each second. Optimize leaves it alone while the Files page
+  is using it. When its 4 waiting places are full, new connections wait their turn instead of the oldest being thrown
+  out (that reset a song's next piece). Songs are read from the card 4 KB at a time.
+
 ### 3.6.17: uploading several files at once, and songs that wouldn't play
 
 * **Files page (the Files button at the top of the browser view)**: picking several files to upload went through the

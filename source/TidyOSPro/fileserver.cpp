@@ -5,6 +5,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <atomic>
+#include <errno.h>
 #include "fileserver.h"
 #include "net.h"
 #include "core.h"
@@ -114,12 +115,14 @@ function up(files){if(cwd=='/'){alert('Open the SD card first');return}let all=[
   st[i]=1;rn='';draw(0);send1(f,0)};
  // one file. It never waits forever: no progress for 25 s (or no answer 25 s after the last byte) = stuck, and a
  // stuck or dropped file is tried once more before going on to the next (it used to sit on the 2nd file for good)
- const send1=(f,tries)=>{const x=new XMLHttpRequest();let last=Date.now(),over=false;
+ const send1=(f,tries)=>{const x=new XMLHttpRequest();let last=Date.now(),over=false,lim=25000;
   const end=()=>{if(over)return false;over=true;clearInterval(w);return true};
   const again=(m)=>{if(!end())return;if(tries<1){rn=' (trying it again)';draw(0);setTimeout(()=>send1(f,tries+1),2500)}else{fail(m);draw(0);setTimeout(next,1500)}};
-  const w=setInterval(()=>{if(Date.now()-last>25000){again('TidyOS stopped answering');try{x.abort()}catch(e){}}},1000);
+  const w=setInterval(()=>{if(Date.now()-last>lim){again('TidyOS stopped answering');try{x.abort()}catch(e){}}},1000);
   x.upload.onprogress=e=>{last=Date.now();if(e.lengthComputable)draw(e.loaded)};
-  x.upload.onload=()=>{last=Date.now()};
+  // (the last bytes can sit in this computer's network buffer for a while: the board takes them in at its own pace,
+  // maybe 40 KB/s, so after "all sent" it gets 30 s plus a second for every 8 KB before it counts as stuck)
+  x.upload.onload=()=>{last=Date.now();lim=30000+f.size/8};
   x.onload=()=>{if(!end())return;if(x.status==200){ok++;st[i]=2;doneB+=f.size;if(room>=0)room-=f.size}else fail((x.responseText.match(/"error":"([^"]*)/)||[])[1]||('error '+x.status));draw(st[i]==2?f.size:0);setTimeout(next,300)};
   x.onerror=()=>again('the connection dropped');
   x.open('PUT','/api/file?path='+encodeURIComponent(cwd+'/'+f.name));x.send(f)};next()}
@@ -296,13 +299,25 @@ static long s_rangeEnd = -1;
 static const long RANGE_PIECE = 192 * 1024;   // a range answer is at most this much: the browser asks for the next
                                               // piece, so it can start playing (and probe the song) without waiting
 
-static void sendFile(WiFiClient & c, const std::string & path, bool download)
+static void sendFile(WiFiClient & c, const std::string & path, bool download, bool song = false)
 {
   if (!safePath(path)) { sendErr(c, 400, "Not allowed"); return; }
   FILE * f = fopen(path.c_str(), "rb");
   if (!f) { sendErr(c, 404, "File not found"); return; }
+  // A song for the browser's player (?a=1): an MP3's ID3 tag (title, artist, cover picture) is left out, so the
+  // player gets the sound straight away. With a cover picture in it, Chrome read 2 MB or more of the song before
+  // it would start (it takes the picture for a video), which at the board's ~45 KB/s was 30-60 s: TidyOS gave up
+  // on the song long before, and went on to the next. (The browser shows the name from the file name anyway.)
+  long base = 0;
+  if (song && !strcmp(fileExt(path.c_str()), "mp3")) {
+    uint8_t t[10];
+    if (fread(t, 1, 10, f) == 10 && t[0] == 'I' && t[1] == 'D' && t[2] == '3' && !((t[6] | t[7] | t[8] | t[9]) & 0x80))
+      base = 10 + ((long)t[6] << 21 | (long)t[7] << 14 | (long)t[8] << 7 | t[9]) + ((t[5] & 0x10) ? 10 : 0);
+  }
   fseek(f, 0, SEEK_END);
   long size = ftell(f);
+  if (base >= size) base = 0;
+  size -= base;
   long from = (s_rangeStart > 0 && s_rangeStart < size) ? s_rangeStart : 0;
   if (s_rangeStart == 0 && s_rangeEnd <= -2) { from = std::max(0L, size + 2 + s_rangeEnd); s_rangeEnd = size - 1; }   // suffix range
   long to = size - 1;
@@ -310,7 +325,7 @@ static void sendFile(WiFiClient & c, const std::string & path, bool download)
     if (s_rangeEnd >= from && s_rangeEnd < size) to = s_rangeEnd;
     if (to - from + 1 > RANGE_PIECE) to = from + RANGE_PIECE - 1;
   }
-  fseek(f, from, SEEK_SET);
+  fseek(f, base + from, SEEK_SET);
   std::string name = path.substr(path.rfind('/') + 1);
   char h[400], cr[80] = "";
   if (s_rangeStart >= 0) snprintf(cr, sizeof(cr), "Content-Range: bytes %ld-%ld/%ld\r\n", from, to, size);
@@ -319,16 +334,21 @@ static void sendFile(WiFiClient & c, const std::string & path, bool download)
            s_rangeStart >= 0 ? "206 Partial Content" : "200 OK", mimeOf(path), to - from + 1, cr,
            download ? "Content-Disposition: attachment; filename=\"" : "", download ? name.c_str() : "", download ? "\"\r\n" : "");
   c.write((const uint8_t *)h, strlen(h));
-  uint8_t buf[1400];
+  // read the card 4 KB at a time (whole sectors: quicker than 1400-byte pieces), 1400 if memory is short
+  uint8_t small[1400];
+  size_t bsz = 4096;
+  uint8_t * buf = (uint8_t *)malloc(bsz);
+  if (!buf) { buf = small; bsz = sizeof(small); }
   long left = to - from + 1;
   size_t n;
   uint32_t rest = millis();
-  while (left > 0 && (n = fread(buf, 1, (size_t)std::min(left, (long)sizeof(buf)), f)) > 0) {
+  while (left > 0 && (n = fread(buf, 1, (size_t)std::min(left, (long)bsz), f)) > 0) {
     if (millis() - rest >= 50) { vTaskDelay(1); rest = millis(); }   // (as in receiveFile)
     if (c.write(buf, n) != n) break;
     gNetTx += n;
     left -= n;
   }
+  if (buf != small) free(buf);
   fclose(f);
 }
 
@@ -421,7 +441,7 @@ static void handle(WiFiClient & c)
     if (!f.empty() && f.back() == '/') f += "index.html";
     sendFile(c, f, false);
   }
-  else if (path == "/api/file" && method == "GET") sendFile(c, p, param(query, "dl") == "1");
+  else if (path == "/api/file" && method == "GET") sendFile(c, p, param(query, "dl") == "1", param(query, "a") == "1");
   else if (path == "/api/file" && (method == "PUT" || method == "POST")) receiveFile(c, p, len);
   else if (path == "/api/delete" && method == "POST") {
     if (!safePath(p) || p == "/SD" || p == "/flash" || p == FLASH_HOME) sendErr(c, 400, "Not allowed");
@@ -458,15 +478,12 @@ static void dropPending() { for (auto & p : s_fp) if (p.used) { p.c.stop(); p.c 
 
 static bool pollClients()            // true if a request was answered
 {
-  for (int n = 0; n < 4; ++n) {                 // take in what's waiting
+  for (int n = 0; n < 4; ++n) {                 // take in what's waiting, while there's a free slot (the rest wait
+    int slot = -1;                              // their turn: throwing out the oldest reset a song's next piece)
+    for (int i = 0; i < 4; ++i) if (!s_fp[i].used) { slot = i; break; }
+    if (slot < 0) break;
     WiFiClient c = s_srv.available();
     if (!c) break;
-    int slot = 0; uint32_t oldest = 0xFFFFFFFF;
-    for (int i = 0; i < 4; ++i) {
-      if (!s_fp[i].used) { slot = i; break; }
-      if (s_fp[i].t0 < oldest) { oldest = s_fp[i].t0; slot = i; }
-    }
-    if (s_fp[slot].used) s_fp[slot].c.stop();
     s_fp[slot].c = c; s_fp[slot].t0 = millis(); s_fp[slot].used = true;
   }
   int pick = -1; uint32_t first = 0xFFFFFFFF;
@@ -503,7 +520,18 @@ static void serverTask(void *)
       s_taskStarted = false;
       vTaskDelete(nullptr);          // (nothing with a destructor is alive at this point)
     }
-    if (want && wifi && !s_listening) { s_srv.begin(); s_listening = true; netMdnsBegin(); }
+    if (want && wifi && !s_listening) {
+      // begin() can fail (no free socket for a moment): it used to be marked listening anyway, and then nothing
+      // answered on 8081 until a restart. Now it's only listening if it really is, and tries again in a second.
+      static uint32_t triedAt = 0;
+      if (!triedAt || millis() - triedAt > 1000) {
+        triedAt = millis();
+        s_srv.begin();
+        s_listening = (bool)s_srv;
+        if (s_listening) { triedAt = 0; netMdnsBegin(); }
+        else { Serial.printf("[TidyOS] file server couldn't open port %d (errno %d) - trying again\n", FILES_PORT, errno); s_srv.end(); }   // (end: a half-made socket is closed, not leaked)
+      }
+    }
     if ((!want || !wifi) && s_listening) { dropPending(); s_srv.end(); s_listening = false; }
     if (s_listening) {
       if (pollClients()) { vTaskDelay(1); continue; }   // (a breather between files of a batch)
@@ -538,6 +566,7 @@ bool fileServerPause()
 {
   if (!s_taskStarted) return false;
   if (s_media && millis() - s_lastUse < 30000) return false;   // music or a video is playing from it: leave it
+  if (s_lastReq && millis() - s_lastReq < 30000) return false; // the Files page is using it (an upload under way): leave it
   s_on = false; s_media = false;
   s_stopNow = true;
   for (int i = 0; i < 50 && s_taskStarted; ++i) delay(20);

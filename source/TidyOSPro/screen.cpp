@@ -204,7 +204,8 @@ function auUnlock(){auMake();if(au.unl||au.getAttribute('src'))return;au.unl=1;i
 function blog(t){try{send([21].concat(Array.from(new TextEncoder().encode(String(t).slice(0,200)))));}catch(e){}}
 function auReport(){if(midiBusy){send([8,3,0,0,0,0]);return;}   // a MIDI song being made into a sound file: "on its way"
  if(!au||au.sil)return;   // (not while it's only the silent unlock clip)
- var t=au.currentTime|0,u=isFinite(au.duration)?au.duration|0:0,end=au.ended||(u>0&&au.currentTime>=au.duration-0.3&&au.paused);send([8,end?2:au.paused?0:1,t&255,t>>8&255,u&255,u>>8&255]);
+ var t=au.currentTime|0,u=isFinite(au.duration)?au.duration|0:0,end=au.ended||(u>0&&au.currentTime>=au.duration-0.3&&au.paused);var ld=!end&&!au.paused&&au.readyState<3&&!au.error;   // still loading: "getting ready" (3), so TidyOS waits instead of skipping it
+ send([8,end?2:au.paused?0:ld?3:1,t&255,t>>8&255,u&255,u>>8&255]);
  if('mediaSession' in navigator)try{navigator.mediaSession.playbackState=au.paused?'paused':'playing';}catch(e){}}
 // the phone's lock screen / notification player and a computer's media keys: the song's name, and
 // play, pause, stop and next work there too (next goes to TidyOS, which picks the song)

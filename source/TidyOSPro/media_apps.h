@@ -551,7 +551,7 @@ public:
   float vol = s_qVol;
   bool paused = false;
   int lastState = -1;
-  uint32_t startAt = 0, stuckSince = 0;   // when this song was asked for; since when it hasn't moved
+  uint32_t startAt = 0, stuckSince = 0, loadSince = 0;   // when this song was asked for; since when it hasn't moved / has been loading
   int lastPos = -1, tries = 0;
 
   uiButton * tabMp3, * tabMidi;
@@ -617,10 +617,10 @@ public:
     }
     playing = p; paused = false;
     lastState = 2;           // ignore "ended" until the browser has started this song (its last report may be the old song's)
-    startAt = millis(); stuckSince = 0; lastPos = -1;
+    startAt = millis(); stuckSince = 0; loadSince = 0; lastPos = -1;
     char v[24]; snprintf(v, sizeof(v), "v %.2f", vol);
     screenMedia(v);
-    screenMedia((isMidiFile(p.c_str()) ? "m " : "a ") + fileServerMediaPath(p));
+    screenMedia(isMidiFile(p.c_str()) ? "m " + fileServerMediaPath(p) : "a " + fileServerMediaPath(p) + "&a=1");   // (a=1: the song without its tag)
     now->setText(("Playing: " + toLatin1(baseName(p).c_str())).c_str()); now->repaint();
     playBtn->setText("Pause"); playBtn->repaint();
     list->selectName(dirOf(p) == list->dir ? baseName(p) : std::string());   // the list follows Next / Prev / the next song
@@ -693,6 +693,10 @@ public:
     // on to the next one instead of sitting silent, up to 3 in a row
     bool stuck = false;
     if (!paused && st == 2 && lastState == 2 && millis() - startAt > 10000) stuck = true;        // never started
+    if (!paused && st == 3) {                     // the browser is still loading it: give it up to a minute
+      if (!loadSince) loadSince = millis();
+      else if (millis() - loadSince > 60000) stuck = true;
+    } else loadSince = 0;
     if (!paused && st == 1) {                     // (paused from the phone's controls reports 0: not stuck)
       if (pos != lastPos || !stuckSince) { lastPos = pos; stuckSince = millis(); }
       else if (millis() - stuckSince > 15000) stuck = true;                          // stopped moving
@@ -743,7 +747,7 @@ static bool quickPlayFile(const std::string & p)
   Serial.printf("[music] game music: %s\n", p.c_str());
   char v[24]; snprintf(v, sizeof(v), "v %.2f", s_qVol);
   screenMedia(v);
-  screenMedia((isMidiFile(p.c_str()) ? "m " : "a ") + fileServerMediaPath(p));
+  screenMedia(isMidiFile(p.c_str()) ? "m " + fileServerMediaPath(p) : "a " + fileServerMediaPath(p) + "&a=1");   // (a=1: the song without its tag)
   return true;
 }
 
