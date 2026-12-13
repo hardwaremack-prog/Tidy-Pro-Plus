@@ -156,16 +156,18 @@
       "tidyos": {
         "path": "firmware/tidyos-pro-v3.bin",
         "offset": 524288,
-        "size": 2459168,
+        "size": 2459664,
         "slot": 3145728,
-        "appList": 1023068
+        "appList": 1023176,
+        "swList": 1023144
       },
       "tidyosFull": {
         "path": "firmware/tidyos-pro-v3-full.bin",
         "offset": 524288,
-        "size": 2795472,
+        "size": 2795968,
         "slot": 3145728,
-        "appList": 1206200
+        "appList": 1206308,
+        "swList": 1206276
       }
     },
     "xiao": {

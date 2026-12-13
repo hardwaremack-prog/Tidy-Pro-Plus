@@ -154,7 +154,7 @@ install it once from the flasher (ESP32-P4 7" touch, dual boot). "Erase" isn't n
   and the screen colours. They're written into TidyOS Pro's image (a `TIDYPLUS-SWCH-1` block, like the app list) with
   a new stamp, and the board takes them once, on its first start after that install. Changing them on the board
   later still sticks. Unticked, the board keeps its own. The flasher remembers your choices.
-* So far only the Heltec V4 builds (V4 and V4 MMC) have the block; the other boards get it with their next build.
+* The Heltec V4, V4 MMC and V3 builds have the block; the V4-R8 and XIAO get it with their next build.
 
 ### 3.6.21: The Shelf's SD driver (uploads no longer fail with error 5)
 
