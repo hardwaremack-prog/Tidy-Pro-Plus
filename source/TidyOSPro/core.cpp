@@ -969,6 +969,37 @@ static const DeskIcon ALL_ICONS[] = {
 struct TidyAppList { char magic[16]; uint32_t apps; uint32_t set; uint32_t apps2; };
 extern "C" __attribute__((used)) const volatile TidyAppList TIDY_APP_LIST = { "TIDYPLUS-APPS-1", 0xFFFFFFFFu, 0, 0xFFFFFFFFu };
 
+// Start-up switch defaults from the web flasher ("Start-up switches" section). The flasher finds this by its name,
+// writes the ticked switches in and a new "stamp" (then fixes the image's checksum and hash). They're applied once
+// per stamp, so switches changed on the board afterwards stay changed until the next install that sets them.
+// bits: 0 SD card, 1 mesh, 2 status light, 3 Shelf messages, 4 GPS search, 5 OLED screen, 6 power saving, 7 VGA
+// (XIAO); "mask" says which bits the flasher set. colors: 0 auto, 2 B&W, 4, 8, or -1 = leave it.
+struct TidySwitches { char magic[16]; uint32_t stamp; uint32_t bits; uint32_t mask; int32_t colors; };
+extern "C" __attribute__((used)) const volatile TidySwitches TIDY_SWITCHES = { "TIDYPLUS-SWCH-1", 0, 0, 0, -1 };
+
+static void applyFlasherSwitches()
+{
+  uint32_t stamp = TIDY_SWITCHES.stamp;
+  if (!stamp) return;                              // installed without the switch section: leave the board's own
+  Preferences p;
+  if (!p.begin("tidyplus", false)) return;
+  if (p.getUInt("swstamp", 0) != stamp) {
+    uint32_t b = TIDY_SWITCHES.bits, m = TIDY_SWITCHES.mask;
+    auto pick = [&](int bit, bool & v) { if (m & (1u << bit)) v = (b >> bit) & 1; };
+    pick(0, gSet.sdOn); pick(1, gSet.meshOn); pick(2, gSet.ledOn); pick(3, gSet.shelfOn);
+    pick(4, gSet.gpsOn); pick(5, gSet.oledOn); pick(6, gSet.eco);
+#ifdef TIDYOS_VGA_OUT
+    pick(7, gSet.vgaOn);
+#endif
+    int c = TIDY_SWITCHES.colors;
+    if (c == 0 || c == 2 || c == 4 || c == 8) gSet.colors = c;
+    settingsSave();
+    p.putUInt("swstamp", stamp);
+    Serial.printf("[TidyOS] start-up switches set by the web flasher (%08x)\n", (unsigned)b);
+  }
+  p.end();
+}
+
 static DeskIcon ICONS[sizeof(ALL_ICONS) / sizeof(ALL_ICONS[0])];
 static int NICONS = 0;
 static uint64_t s_appBits = ~0ull;
@@ -2476,6 +2507,7 @@ void setup()
 
   settingsLoad();
   chooseDeskApps();       // which apps go on the desktop (picked in the web flasher)
+  applyFlasherSwitches(); // start-up switch defaults picked in the web flasher (once per install)
   ledSetOn(gSet.ledOn);   // ledBegin ran before the settings were read, so the switch looked "off" to it
 
   bool updMode = updateModeRequested();

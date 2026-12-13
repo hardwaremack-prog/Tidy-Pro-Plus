@@ -147,6 +147,15 @@ The ESP32-P4 7" board's boot menu is now a full-size touch menu (big tiles: tap 
 The P4's flash layout changed for the third slot (TidyOS Pro 6 MB, The Shelf 3 MB, extra 3.7 MB, files 16 MB), so
 install it once from the flasher (ESP32-P4 7" touch, dual boot). "Erase" isn't needed: Wi-Fi and the touch set-up stay.
 
+### 3.6.22: pick the start-up switches in the web flasher
+
+* The flasher has a **Start-up switches** section: tick *Set TidyOS Pro's start-up switches*, then choose SD card,
+  wireless mesh, status light (VGA monitor on the XIAO), Shelf messages, GPS module (V4), OLED screen, power saving
+  and the screen colours. They're written into TidyOS Pro's image (a `TIDYPLUS-SWCH-1` block, like the app list) with
+  a new stamp, and the board takes them once, on its first start after that install. Changing them on the board
+  later still sticks. Unticked, the board keeps its own. The flasher remembers your choices.
+* So far only the Heltec V4 builds (V4 and V4 MMC) have the block; the other boards get it with their next build.
+
 ### 3.6.21: The Shelf's SD driver (uploads no longer fail with error 5)
 
 * TidyOS Pro now builds with The Shelf's copy of the SD library: many cards stay busy for more than half a second now
