@@ -130,6 +130,16 @@ XIAO ESP32S3, 8 MB (partitions-xiao.csv)
 0x400000  ffat    3.9 MB  the board's file storage
 ```
 
+### P4 triple boot: TidyOS Pro + The Shelf + Tidbit 2
+
+The flasher's ESP32-P4 card has a third choice, **Triple boot**: the dual boot plus
+[Tidbit 2](https://github.com/hardwaremack-prog/Tidbit/blob/main/TIDBIT2.md) (Tidbit's pages, games and music on the
+7" screen, with three touch buttons) in the boot menu's extra slot. The boot menu gives it its own **Tidbit 2** tile,
+and like the other two it comes back to the menu on every restart. The flasher fetches the newest Tidbit 2 from the
+Tidbit page as it installs. Running a .bin from the card's Boot folder later uses the same slot, so Tidbit 2's tile
+goes until you install the triple boot again (or put `tidbit2-update.bin` in the Boot folder). Tidbit 2's own
+"Update firmware" button is off in the triple boot: update it from here.
+
 ### P4 boot menu: a touch menu, and other firmware from the SD card
 
 The ESP32-P4 7" board's boot menu is now a full-size touch menu (big tiles: tap one):

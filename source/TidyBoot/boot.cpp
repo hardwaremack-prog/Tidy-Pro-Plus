@@ -21,6 +21,8 @@
 // program doesn't mark itself as good - most Arduino-made programs do, and stay; the web flasher's "Back to the
 // boot menu" button brings the menu back without reinstalling anything). The countdown before it starts the
 // last one used can be set from the menu: 3, 5, 10 or 30 seconds, or wait for a tap.
+// Triple boot: the web flasher can also put Tidbit 2 (hardwaremack-prog/Tidbit) in the extra slot; it gets its own
+// tile, and like TidyOS Pro and The Shelf it sends every restart back here.
 #include <Arduino.h>
 #include <Wire.h>
 #include <U8g2lib.h>
@@ -288,7 +290,7 @@ static void drawMenu(int sel, int secsLeft)
 // The ESP32-P4's touch menu: TidyOS Pro, The Shelf, and the .bin files in the card's Boot folder.
 static const esp_partition_t * s_extra = nullptr;
 
-struct Entry { std::string label, sub, file; int kind; size_t fileSize; time_t when; };   // kind 0 TidyOS, 1 Shelf, 2 file
+struct Entry { std::string label, sub, file; int kind; size_t fileSize; time_t when; };   // kind 0 TidyOS, 1 Shelf, 2 file, 3 Tidbit 2
 static std::vector<Entry> s_list;
 
 // how long the app image inside a .bin file really is (a merged file has a lot more after it), and where it starts
@@ -377,10 +379,30 @@ static void runFile(const Entry & e)
   startApp(s_extra, e.label.c_str());
 }
 
+// Tidbit 2 (hardwaremack-prog/Tidbit) in the extra slot, put there by the web flasher's triple boot: it carries
+// this line near its start, so look for it in the slot's first megabyte
+static bool hasTidbit2()
+{
+  if (!hasApp(s_extra)) return false;
+  static const char mark[] = "TIDBIT2-APP-MARK:";
+  const size_t ml = sizeof(mark) - 1, lim = std::min((size_t)0x100000, (size_t)s_extra->size);
+  static uint8_t buf[4096 + 32];
+  size_t keep = 0;
+  for (size_t off = 0; off < lim; off += 4096) {
+    if (esp_partition_read(s_extra, off, buf + keep, 4096) != ESP_OK) return false;
+    size_t n = keep + 4096;
+    for (size_t i = 0; i + ml <= n; ++i) if (buf[i] == 'T' && !memcmp(buf + i, mark, ml)) return true;
+    keep = ml - 1;
+    memmove(buf, buf + n - keep, keep);
+  }
+  return false;
+}
+
 static void runEntry(const Entry & e)
 {
   if (e.kind == 0) startApp(s_tidy, "TidyOS Pro");
   else if (e.kind == 1) startApp(s_shelf, "The Shelf");
+  else if (e.kind == 3) startApp(s_extra, "Tidbit 2");
   else runFile(e);
 }
 
@@ -438,6 +460,7 @@ static void p4Menu(const String & last)
 {
   if (hasApp(s_tidy)) s_list.push_back({ "TidyOS Pro", "The desktop: apps, games, Builder, files and the web", "", 0, 0, 0 });
   if (hasApp(s_shelf)) s_list.push_back({ "The Shelf", "Files, music and messages for your home network", "", 1, 0, 0 });
+  if (hasTidbit2()) s_list.push_back({ "Tidbit 2", "Tidbit's pages, games and music on the big screen", "", 3, 0, 0 });
   findBins();
   if (s_list.empty()) { screen("Nothing to start", "", "Install from the TidyOS Pro web page,", "or put ESP32-P4 .bin files in a Boot folder on the card"); for (;;) delay(1000); }
   if (s_list.size() == 1 && s_list[0].kind != 2) runEntry(s_list[0]);   // only one system and no files: no need to ask
@@ -445,7 +468,7 @@ static void p4Menu(const String & last)
   int sel = 0;
   for (size_t i = 0; i < s_list.size(); ++i) {
     const Entry & e = s_list[i];
-    if ((e.kind == 0 && last == "tidyos") || (e.kind == 1 && last == "shelf") || (e.kind == 2 && last == ("x:" + e.label).c_str())) sel = i;
+    if ((e.kind == 0 && last == "tidyos") || (e.kind == 1 && last == "shelf") || ((e.kind == 2 || e.kind == 3) && last == ("x:" + e.label).c_str())) sel = i;
   }
   Preferences pr;
   int cd = 5;

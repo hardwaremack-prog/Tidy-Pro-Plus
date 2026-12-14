@@ -178,6 +178,7 @@ details.classic{margin-top:14px}details.classic summary{cursor:pointer;color:var
       <p>The 7&Prime; touch-screen board has its own ready-made images (a different chip, so the pick-what-you-install list above doesn't apply). Plug it into the USB-C port marked <b>UART</b>, pick what to install, and click <b>Install</b>. Chrome or Edge on a computer.</p>
       <div class="card" style="margin-top:12px">
         <label class="row p4r"><input type="radio" name="p4what" value="dual" checked><span class="nm">Dual boot: TidyOS Pro + The Shelf<small>The boot menu comes up on the 7&Prime; screen: <b>tap one</b> (or wait 5 s for the last one used). 14.7 MB to send. 17.9 MB left for files, plus the microSD slot.</small></span></label>
+        <label class="row p4r"><input type="radio" name="p4what" value="triple"><span class="nm">Triple boot: TidyOS Pro + The Shelf + Tidbit 2<small>Adds <a href="https://github.com/hardwaremack-prog/Tidbit/blob/main/TIDBIT2.md" target="_blank">Tidbit 2</a> (Tidbit's pages, games and music on the big screen) as a third tile in the boot menu. 16.3 MB to send. The latest Tidbit 2 comes from the Tidbit page.</small></span></label>
         <label class="row p4r"><input type="radio" name="p4what" value="tidy"><span class="nm">TidyOS Pro only<small>Every app on. 4.3 MB to send.</small></span></label>
         <label class="row p4s"><span class="nm">Serial link speed<small>How fast the install is copied over USB. Auto starts at 921,600 and steps down if the cable or USB chip can't keep up.</small></span>
           <select id="p4Baud" style="font:inherit;padding:8px 10px;border-radius:10px;background:var(--surface);color:inherit;border:1px solid var(--divider)">
@@ -1504,21 +1505,29 @@ $p('p4Go').onclick = async () => {
   let port;
   try { port = await navigator.serial.requestPort(); } catch (_) { return; }      // (closed the port list)
   p4Busy = true; $p('p4Go').disabled = true; $p('p4Log').textContent = '';
-  const dual = document.querySelector('input[name=p4what]:checked').value === 'dual';
+  const what = document.querySelector('input[name=p4what]:checked').value, triple = what === 'triple', dual = what === 'dual' || triple;
   const pick = $p('p4Baud').value;
   const speeds = pick === 'auto' ? P4_SPEEDS : [Number(pick)];
   const erase = { todo: $p('p4Erase').checked };
   try {
     p4Say('Downloading the firmware&hellip;', 0);
     const [boot, main] = await Promise.all([getBin('firmware/pro-p4-boot.bin'), getBin(dual ? 'firmware/pro-p4-dual-main.bin' : 'firmware/pro-p4-main.bin')]);
-    const files = [{ data: boot, address: 0x0 }, { data: main, address: 0xE000 }];
+    let image = main;
+    if (triple) {                     // Tidbit 2 goes in the boot menu's "extra" slot (0xA10000, 3.7 MB)
+      p4Say('Downloading Tidbit 2&hellip;', 0);
+      const t2 = await getBin('../Tidbit/flash/tidbit2-update.bin');
+      if (t2[0] !== 0xE9 || t2.length > 0x3B0000) throw new P4Fatal("Tidbit 2's firmware didn't look right; try again in a minute.");
+      image = new Uint8Array(main); image.set(t2, 0xA10000 - 0xE000);
+      p4Log(`Tidbit 2: ${t2.length} bytes into the extra slot`);
+    }
+    const files = [{ data: boot, address: 0x0 }, { data: image, address: 0xE000 }];
     let last;
     for (let k = 0; k < speeds.length; k++) {
       const baud = speeds[k];
       p4Log(`\n=== trying ${baud} baud ===`);
       try {
         await flashAt(port, baud, files, erase);
-        p4Say(`<b>Done</b> at ${baud.toLocaleString()} baud. The board is restarting${dual ? ': the boot menu comes up on its screen, tap TidyOS Pro or The Shelf' : ' into TidyOS Pro'}.`, 100);
+        p4Say(`<b>Done</b> at ${baud.toLocaleString()} baud. The board is restarting${triple ? ': the boot menu comes up on its screen, tap TidyOS Pro, The Shelf or Tidbit 2' : dual ? ': the boot menu comes up on its screen, tap TidyOS Pro or The Shelf' : ' into TidyOS Pro'}.`, 100);
         return;
       } catch (e) {
         last = e;
