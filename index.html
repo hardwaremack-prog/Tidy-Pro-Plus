@@ -128,6 +128,7 @@ details.classic{margin-top:14px}details.classic summary{cursor:pointer;color:var
   .sw-box.off { opacity: .45; pointer-events: none; }
   .sw-sel { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   .sw-sel select { font: inherit; padding: 4px 6px; }
+  #swr-oled { flex-wrap: wrap; } #swr-oled .nm { flex: 1 1 100%; } #swr-oled select { width: 100%; max-width: 360px; }
 </style>
 </head>
 <body>
@@ -217,13 +218,17 @@ details.classic{margin-top:14px}details.classic summary{cursor:pointer;color:var
         <h3 class="pk-h">Start-up switches</h3>
         <label class="row"><input type="checkbox" id="sw-set"><span class="sw" style="--c:var(--c-tidy)"></span><span class="nm">Set TidyOS Pro's start-up switches<small>Tick to choose them here. They're set once, on the first start after this install; you can still change them on the board. Unticked: the board keeps its own.</small></span><span class="sz"></span></label>
         <div id="swBox" class="sw-box">
+          <p class="muted" id="xiaoGate" hidden style="display:none;margin:4px 0 6px"><b>What's connected to your XIAO?</b> Tick the parts you have. Parts that need the same pins can't both be on.</p>
           <label class="row sub"><input type="checkbox" id="sw-0" data-bit="0" checked><span class="sw" style="--c:var(--c-tidy)"></span><span class="nm">SD card<small>~15 KB. Off: files go to the board's own storage</small></span><span class="sz"></span></label>
           <label class="row sub"><input type="checkbox" id="sw-1" data-bit="1" checked><span class="sw" style="--c:var(--c-tidy)"></span><span class="nm">Wireless mesh<small>A few KB. Coms with boards nearby on 900 MHz</small></span><span class="sz"></span></label>
           <label class="row sub" id="swr-2"><input type="checkbox" id="sw-2" data-bit="2" checked><span class="sw" style="--c:var(--c-tidy)"></span><span class="nm">Status light<small>~2 KB. Breathes when TidyOS is ready</small></span><span class="sz"></span></label>
-          <label class="row sub" id="swr-7" hidden style="display:none"><input type="checkbox" id="sw-7" data-bit="7" checked><span class="sw" style="--c:var(--c-tidy)"></span><span class="nm">VGA monitor<small>XIAO: the desktop on a VGA monitor too</small></span><span class="sz"></span></label>
+          <label class="row sub" id="swr-7" hidden style="display:none"><input type="checkbox" id="sw-7" data-bit="7" checked><span class="sw" style="--c:var(--c-tidy)"></span><span class="nm">VGA monitor<small id="vgaNote">The desktop on a VGA monitor too, on D0&ndash;D3 and D6</small></span><span class="sz"></span></label>
+          <label class="row sub sw-sel" id="swr-oled" hidden style="display:none"><span class="nm">Little OLED screen<small id="oledNote"></small></span>
+            <select id="sw-oled"><option value="off">None</option><option value="0" selected>Wired (3V3, GND, D4, D5)</option><option value="1">Inline on D2&ndash;D5: GND VCC SCL SDA</option><option value="2">Inline on D2&ndash;D5: VCC GND SCL SDA</option></select></label>
+          <p class="muted" id="pinMap" hidden style="display:none;margin:4px 0 10px"></p>
           <label class="row sub"><input type="checkbox" id="sw-3" data-bit="3" checked><span class="sw" style="--c:var(--c-tidy)"></span><span class="nm">Shelf messages<small>~9 KB. Chat with your Shelves on Wi-Fi</small></span><span class="sz"></span></label>
           <label class="row sub" id="swr-4"><input type="checkbox" id="sw-4" data-bit="4"><span class="sw" style="--c:var(--c-tidy)"></span><span class="nm">GPS module<small>Looks for a GPS on pins 39-42 at start. Leave off with an in-line SD card</small></span><span class="sz"></span></label>
-          <label class="row sub"><input type="checkbox" id="sw-5" data-bit="5" checked><span class="sw" style="--c:var(--c-tidy)"></span><span class="nm">OLED screen<small>The board's own little screen</small></span><span class="sz"></span></label>
+          <label class="row sub" id="swr-5"><input type="checkbox" id="sw-5" data-bit="5" checked><span class="sw" style="--c:var(--c-tidy)"></span><span class="nm">OLED screen<small>The board's own little screen</small></span><span class="sz"></span></label>
           <label class="row sub"><input type="checkbox" id="sw-6" data-bit="6"><span class="sw" style="--c:var(--c-tidy)"></span><span class="nm">Power saving<small>Slower CPU and Wi-Fi naps after 2 quiet minutes</small></span><span class="sz"></span></label>
           <label class="row sub sw-sel"><span class="nm">Screen colours<small>How the desktop is drawn in the browser</small></span>
             <select id="sw-col"><option value="-1">Leave as it is</option><option value="0">Auto</option><option value="2">Black &amp; white</option><option value="4" selected>4 colours</option><option value="8">8 colours</option></select></label>
@@ -367,11 +372,12 @@ details.classic{margin-top:14px}details.classic summary{cursor:pointer;color:var
     <tr><th>Part</th><th>XIAO pins</th><th>Notes</th></tr>
     <tr><td>VGA monitor</td><td>D0 &rarr; 270 &Omega; &rarr; VGA 1 (red) &middot; D1 &rarr; 270 &Omega; &rarr; VGA 2 (green) &middot; D2 &rarr; 270 &Omega; &rarr; VGA 3 (blue) &middot; D3 &rarr; 100 &Omega; &rarr; VGA 13 (H sync) &middot; D6 &rarr; 100 &Omega; &rarr; VGA 14 (V sync) &middot; GND &rarr; VGA 5, 6, 7, 8, 10</td><td>640&times;480 at 60 Hz, 8 colours (in-between shades are dithered). Switches &rarr; VGA monitor turns it off and frees the pins.</td></tr>
     <tr><td>microSD module</td><td>CS <b>D7</b> &middot; CLK <b>D8</b> &middot; MISO <b>D9</b> &middot; MOSI <b>D10</b> &middot; 3V3 &middot; GND</td><td>Shares D8&ndash;D10 with the LoRa radio (each has its own chip select). 3.3 V module, or a 5 V one on the 5V pin. FAT32.</td></tr>
-    <tr><td>OLED (optional)</td><td>SDA <b>D4</b> &middot; SCL <b>D5</b> &middot; 3V3 &middot; GND</td><td>A 4-pin 128&times;64 SSD1306. Shows the address, clock, weather&hellip; The Wio board's button is PRG. A bi-color one (yellow strip on top, blue below) wires the same: <a href="docs/oled-bicolor-tidypro-xiao.png">diagram</a>.</td></tr>
+    <tr><td>OLED (optional)</td><td>SDA <b>D4</b> &middot; SCL <b>D5</b> &middot; 3V3 &middot; GND</td><td>A 4-pin 128&times;64 SSD1306. Shows the address, clock, weather&hellip; The Wio board's button is PRG. A bi-color one (yellow strip on top, blue below) wires the same: <a href="docs/oled-bicolor-tidypro-xiao.png">diagram</a>. Solder to the XIAO itself: the LoRa board's own holes are mostly radio pins.</td></tr>
+    <tr><td>OLED, inline (instead of VGA)</td><td>GND <b>D2</b> &middot; VCC <b>D3</b> &middot; SCL <b>D4</b> &middot; SDA <b>D5</b></td><td>The screen's four pins straight onto the XIAO, on its underside, no wires: <a href="docs/oled-inline-tidypro-xiao.png">diagram</a>. D2 and D3 power it, so VGA is off. Set <b>OLED screen</b> to <b>Inline</b> (<b>Inline V</b> if the screen says VCC first) in the Start-up switches <i>before</i> fitting it.</td></tr>
     <tr><td>Keyboard + mouse</td><td>Bluetooth LE</td><td>Settings &rarr; Bluetooth keyboard and mouse &rarr; Find devices. "Bluetooth 5" / BLE ones only (the S3 has no Classic Bluetooth).</td></tr>
     <tr><td>900 MHz antenna</td><td>The Wio-SX1262's U.FL connector</td><td>Always fit it before the radio starts.</td></tr>
   </table>
-  <p class="muted" style="margin-top:10px">With all of that fitted every free pin is in use. Clone uses D6 / D7 too, so turn the VGA monitor off and take the SD card out before cloning a XIAO.</p>
+  <p class="muted" style="margin-top:10px">With VGA, an SD card and a wired OLED every free pin is in use. Clone uses D6 / D7 too, so turn the VGA monitor off and take the SD card out before cloning a XIAO.</p>
 
   <h2>4. Connect</h2>
   <ol>
@@ -784,7 +790,7 @@ async function fixImage(data) {
 // them once, on its first start with that stamp). Images from before 3.6.22 have no such block: nothing is written.
 const SW_KEY = 'tidyplus-switches';
 function swSave() {
-  const o = { set: $('sw-set').checked, col: $('sw-col').value };
+  const o = { set: $('sw-set').checked, col: $('sw-col').value, oled: $('sw-oled').value };
   document.querySelectorAll('#swBox input[data-bit]').forEach(i => o['b' + i.dataset.bit] = i.checked);
   try { localStorage.setItem(SW_KEY, JSON.stringify(o)); } catch (e) {}
 }
@@ -793,12 +799,28 @@ function swLoad() {
   if (!o) return;
   $('sw-set').checked = !!o.set;
   if (o.col !== undefined) $('sw-col').value = o.col;
+  if (['off', '0', '1', '2'].includes(o.oled)) $('sw-oled').value = o.oled;
   document.querySelectorAll('#swBox input[data-bit]').forEach(i => { if (('b' + i.dataset.bit) in o) i.checked = o['b' + i.dataset.bit]; });
 }
 function swDraw() {
   const b = board(), xiao = b === 'xiao', v4 = !isV3() && b !== 'p4';
   const show = (id, v) => { $(id).hidden = !v; $(id).style.display = v ? '' : 'none'; };   // (.row sets display, so hidden alone isn't enough)
   show('swr-7', xiao); show('swr-2', !xiao); show('swr-4', v4);
+  show('swr-5', !xiao); show('swr-oled', xiao); show('xiaoGate', xiao); show('pinMap', xiao);
+  if (xiao) {                                            // the gate: an inline OLED and VGA both need D2 + D3
+    const o = $('sw-oled').value, inl = o === '1' || o === '2', vga = $('sw-7');
+    if (inl) vga.checked = false;
+    vga.disabled = inl;
+    $('vgaNote').innerHTML = inl ? "Off: the inline OLED is using D2 and D3. Set the OLED to Wired or None to use VGA." : 'The desktop on a VGA monitor too, on D0&ndash;D3 and D6';
+    $('oledNote').innerHTML = inl ? `Straight onto the XIAO's own D2&ndash;D5 (not the LoRa board's holes). D2 and D3 power it. Match the order printed on the screen: the wrong one powers it backwards. <a href="docs/oled-inline-tidypro-xiao.png" target="_blank">Diagram</a>`
+      : o === '0' ? `Four wires to the XIAO itself. Works with VGA and the SD card. <a href="docs/oled-bicolor-tidypro-xiao.png" target="_blank">Diagram</a>` : 'No little screen';
+    const pins = { D0: 'free', D1: 'free', D2: 'free', D3: 'free', D4: 'free', D5: 'free', D6: 'free', D7: 'free', D8: 'radio', D9: 'radio', D10: 'radio' };
+    if (vga.checked) Object.assign(pins, { D0: 'VGA', D1: 'VGA', D2: 'VGA', D3: 'VGA', D6: 'VGA' });
+    if ($('sw-0').checked) Object.assign(pins, { D7: 'SD', D8: 'SD + radio', D9: 'SD + radio', D10: 'SD + radio' });
+    if (o !== 'off') Object.assign(pins, { D4: inl ? 'OLED SCL' : 'OLED SDA', D5: inl ? 'OLED SDA' : 'OLED SCL' });
+    if (inl) Object.assign(pins, { D2: o === '1' ? 'OLED GND' : 'OLED VCC', D3: o === '1' ? 'OLED VCC' : 'OLED GND' });
+    $('pinMap').innerHTML = '<b>Your pins:</b> ' + Object.entries(pins).map(([k, v]) => v === 'free' ? `<span style="opacity:.6">${k} free</span>` : `<b>${k}</b> ${v}`).join(' &middot; ');
+  }
   $('swBox').classList.toggle('off', !$('sw-set').checked);
 }
 async function patchSwitches(data, at) {
@@ -809,6 +831,11 @@ async function patchSwitches(data, at) {
     if (i.closest('label').hidden) return;
     const n = +i.dataset.bit; mask |= 1 << n; if (i.checked) bits |= 1 << n;
   });
+  if (board() === 'xiao') {                              // bit 5 OLED on, bits 8-9 how it's connected
+    const o = $('sw-oled').value;
+    mask |= 1 << 5 | 3 << 8;
+    if (o !== 'off') bits |= 1 << 5 | (+o) << 8;
+  }
   const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
   dv.setUint32(at + 16, (crypto.getRandomValues(new Uint32Array(1))[0] | 1) >>> 0, true);   // stamp (never 0)
   dv.setUint32(at + 20, bits >>> 0, true); dv.setUint32(at + 24, mask >>> 0, true); dv.setInt32(at + 28, +$('sw-col').value, true);
@@ -982,7 +1009,7 @@ document.querySelectorAll('.chip').forEach(b => b.onclick = () => {
   draw();
 });
 swLoad();
-document.querySelectorAll('#sw-set, #swBox input, #sw-col').forEach(i => i.addEventListener('change', () => { swSave(); swDraw(); draw(); }));
+document.querySelectorAll('#sw-set, #swBox input, #sw-col, #sw-oled').forEach(i => i.addEventListener('change', () => { swSave(); swDraw(); draw(); }));
 fetch('parts.json', { cache: 'no-store' }).then(r => r.json()).then(j => { PARTS = j; buildApps(); draw(); })
   .catch(() => { $('m-note').textContent = "Couldn't load parts.json, so the picker can't work. Use the classic buttons below."; $('pkGo').disabled = true; });
 

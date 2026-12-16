@@ -190,20 +190,20 @@
       "tidyos": {
         "path": "firmware/tidyos-pro-xiao.bin",
         "offset": 524288,
-        "size": 3140736,
+        "size": 3141904,
         "slot": 3670016,
-        "appList": 1104476,
-        "swList": 1104444
+        "appList": 1104796,
+        "swList": 1104764
       },
       "tidyosFull": {
         "path": "firmware/tidyos-pro-xiao-full.bin",
         "offset": 524288,
-        "size": 3475520,
+        "size": 3476736,
         "slot": 3670016,
-        "appList": 1287472,
-        "swList": 1287440
+        "appList": 1287772,
+        "swList": 1287740
       },
-      "version": "3.6.23"
+      "version": "3.6.24"
     }
   },
   "apps": [
@@ -425,7 +425,7 @@
       "kb": 1
     }
   ],
-  "version": "3.6.23",
+  "version": "3.6.24",
   "shelfVersion": "1.21.6",
   "shelfVersionMmc": "1.21.6",
   "built": "2026-12-16"

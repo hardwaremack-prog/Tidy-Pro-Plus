@@ -46,7 +46,7 @@
 // Git-Store: the Cloudflare relay every board uses unless one is typed in (see gitstore/README.md)
 #define TIDYOS_STORE_URL ""
 
-#define TIDYOS_VERSION "3.6.23"
+#define TIDYOS_VERSION "3.6.24"
 
 #ifdef __cplusplus
 #include "idf5compat.h"
@@ -141,6 +141,11 @@
 #define OLED_SDA   5       // D4
 #define OLED_SCL   6       // D5
 #define OLED_RST   255     // (U8X8_PIN_NONE)
+// ...or "inline": its four pins straight onto D2-D5, two of them powering it (it takes ~20 mA). No VGA then.
+#define OLED_IN_A  3       // D2: ground  (screens marked VCC first: power)
+#define OLED_IN_B  4       // D3: power   (screens marked VCC first: ground)
+#define OLED_IN_SCL 5      // D4
+#define OLED_IN_SDA 6      // D5
 #define PIN_PRG    21      // the Wio-SX1262's user button (it also lights the XIAO's orange LED)
 #define PIN_PRG2   0       // the XIAO's BOOT button works too
 

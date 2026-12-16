@@ -4121,6 +4121,7 @@ void openPing()
 
 #include "led.h"
 void oledBegin();     // oled.h (built into core.cpp)
+bool oledInlineLive();
 void oledStop();
 void deskNewsSet(bool on);   // desk_panel.h
 void deskPanelRefresh();
@@ -4190,6 +4191,10 @@ public:
 #if defined(TIDYOS_P4)
       p4SetScreenFit(p4ScreenFit() ? 0 : 1);
 #elif defined(TIDYOS_XIAO)
+      if (const char * no = gSet.vgaOn ? nullptr : vgaBlocked()) {
+        gApp->messageBox("VGA monitor", no, "OK", nullptr, nullptr, uiMessageBoxIcon::Warning);
+        return;
+      }
       gSet.vgaOn = !gSet.vgaOn;
       settingsSave();
       vgaS3SetOn(gSet.vgaOn);
@@ -4202,7 +4207,9 @@ public:
 #if defined(TIDYOS_P4)
       p4TouchCalibrate();                        // (the targets come up on the screen)
       return;
-#elif defined(TIDYOS_V3) || defined(TIDYOS_XIAO)
+#elif defined(TIDYOS_XIAO)
+      oledCycle();
+#elif defined(TIDYOS_V3)
       gSet.oledOn = !gSet.oledOn;
 #else
       gSet.gpsOn = !gSet.gpsOn;
@@ -4263,7 +4270,10 @@ public:
 #if defined(TIDYOS_P4)
     show(3, false, "", p4TouchOk() ? "Set up" : "Not found");
     set(note[3], p4TouchOk() ? "Tap 3 targets so taps land under your finger (also the Touch Setup icon)." : "No touch controller answered at start-up.");
-#elif defined(TIDYOS_V3) || defined(TIDYOS_XIAO)
+#elif defined(TIDYOS_XIAO)
+    show(3, gSet.oledOn, oledChoice(), "OFF");
+    set(note[3], std::string(oledChoiceNote()) + (gSet.oledPins && gSet.oledOn && !oledInlineLive() ? ". From the next start." : ""));
+#elif defined(TIDYOS_V3)
     show(3, gSet.oledOn, "ON", "OFF");
     set(note[3], gSet.oledOn ? "The board's own screen. Off saves ~10 KB (next start)." : "Off: the board's screen stays dark, ~10 KB saved (next start).");
 #else

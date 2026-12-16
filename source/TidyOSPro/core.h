@@ -64,6 +64,9 @@ struct Settings {
 #ifdef TIDYOS_VGA_OUT
   bool vgaOn = true;      // XIAO: send the desktop to a VGA monitor too (start-up switch)
 #endif
+#ifdef TIDYOS_XIAO
+  int oledPins = 0;       // how the OLED is connected: 0 wired (3V3, GND, SDA D4, SCL D5), 1 inline on D2-D5 (GND VCC SCL SDA), 2 inline (VCC GND SCL SDA)
+#endif
   bool newsOn = true;     // the news headlines on the desktop panel
   bool cpuGraph = true;   // the CPU history box by the clock
   bool eco = false;       // power saving (off unless switched on): slower CPU and Wi-Fi naps after 2 quiet minutes
@@ -85,6 +88,13 @@ extern Settings gSet;
 
 // ---------------------------------------------------------------- VGA monitor (XIAO ESP32S3: vga_s3.cpp)
 #ifdef TIDYOS_VGA_OUT
+#ifdef TIDYOS_XIAO
+// The gate: an inline OLED and the VGA monitor both need D2 + D3, so only one of them can be on.
+const char * vgaBlocked();                               // why VGA can't be switched on now (nullptr = it can)
+void oledCycle();                                        // OFF -> Wired -> Inline -> Inline V -> OFF (the inline ones only with VGA off)
+const char * oledChoice();                               // what it's set to, for the switch
+const char * oledChoiceNote();
+#endif
 void vgaS3SetOn(bool on);                            // start / stop the signal (pins released when off)
 bool vgaS3On();
 void vgaS3Palette(const RGB888 * pal, int colors);   // the screen's palette and mode (2, 4 or 8 colours)

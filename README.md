@@ -113,6 +113,7 @@ It has the V4-R8's 8 MB of PSRAM, so its build turns on what the PSRAM makes roo
 | D7 | 44 | microSD CS |
 | D8 / D9 / D10 | 7 / 8 / 9 | microSD CLK / MISO / MOSI (shared with the Wio-SX1262) |
 | D4 / D5 | 5 / 6 | optional 4-pin OLED (SSD1306 128x64): SDA / SCL, on the XIAO's own pads (the Wio board sits on top, and its hole above D4 is RF-SW) ([bi-color screen diagram](docs/oled-bicolor-tidypro-xiao.png)) |
+| D2 / D3 / D4 / D5 | 3 / 4 / 5 / 6 | or an *inline* OLED instead of VGA: GND / VCC / SCL / SDA ([diagram](docs/oled-inline-tidypro-xiao.png)) |
 | Wio-SX1262 button | 21 | PRG (the XIAO's BOOT button works too) |
 | Wio-SX1262 | 41 / 42 / 40 / 39 / 38 | NSS / RESET / BUSY / DIO1 / RX enable (on the board-to-board connector) |
 
@@ -156,6 +157,17 @@ The ESP32-P4 7" board's boot menu is now a full-size touch menu (big tiles: tap 
 
 The P4's flash layout changed for the third slot (TidyOS Pro 6 MB, The Shelf 3 MB, extra 3.7 MB, files 16 MB), so
 install it once from the flasher (ESP32-P4 7" touch, dual boot). "Erase" isn't needed: Wi-Fi and the touch set-up stay.
+
+### 3.6.24: choose what's connected to the XIAO (VGA, SD card, OLED)
+
+* **The gate**: the flasher's Start-up switches now ask what's connected to a XIAO: SD card, VGA monitor, and the OLED
+  (*None*, *Wired*, or *Inline*), and show which part has which pin. Parts that need the same pins can't both be on.
+  The same gate is on the board, in the start-up switches and the Switches app.
+* **Inline OLED** (new): a 4-pin OLED straight onto the XIAO's D2-D5, no wires. D2 and D3 power it, SCL is D4 and SDA
+  D5 ([diagram](docs/oled-inline-tidypro-xiao.png)). It uses two of the VGA pins, so VGA is off with it. *Inline* is for
+  screens marked GND VCC SCL SDA, *Inline V* for VCC GND SCL SDA. Set it before fitting the screen. The boot menu shows on it too.
+* VGA + SD card + a *wired* OLED still work together. "Reset settings" keeps what's connected.
+* Only the XIAO's firmware was rebuilt. Compiled, not yet tried on a real XIAO.
 
 ### 3.6.23: the Seeed XIAO ESP32S3 no longer restarts over and over
 

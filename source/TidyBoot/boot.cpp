@@ -551,6 +551,20 @@ void setup()
 #ifdef TIDYOS_P4
   p4lcd::begin(); p4lcd::touchBegin();
 #endif
+#ifdef TIDYOS_XIAO
+  {                                   // an OLED plugged straight onto D2-D5 (TidyOS Pro's "Inline" setting): D2 + D3
+    Preferences p;                    // power it, SCL is D4 and SDA D5 (see oledPower() in TidyOS Pro's oled.cpp)
+    int in = 0;
+    if (p.begin("tidyos", true)) { if (p.getBool("oledon", true) && !p.getBool("vga", true)) in = p.getInt("opins", 0); p.end(); }
+    if (in == 1 || in == 2) {
+      int gnd = in == 2 ? 4 : 3, vcc = in == 2 ? 3 : 4;
+      for (int g : { gnd, vcc }) { pinMode(g, OUTPUT); digitalWrite(g, LOW); gpio_set_drive_capability((gpio_num_t)g, GPIO_DRIVE_CAP_3); }
+      digitalWrite(vcc, HIGH);
+      u8x8_SetPin_HW_I2C(oled.getU8x8(), OLED_RST, 5, 6);
+      delay(100);
+    }
+  }
+#endif
   oled.begin(); oled.setContrast(200);
 
   s_tidy  = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY, "tidyos");

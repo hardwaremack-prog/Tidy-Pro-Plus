@@ -85,6 +85,11 @@ void settingsLoad()
 #ifdef TIDYOS_VGA_OUT
   gSet.vgaOn     = s_prefs.getBool("vga", true);
 #endif
+#ifdef TIDYOS_XIAO
+  gSet.oledPins  = s_prefs.getInt("opins", 0);        // (TidyBoot reads this too)
+  if (gSet.oledPins < 0 || gSet.oledPins > 2) gSet.oledPins = 0;
+  if (gSet.oledOn && gSet.oledPins) gSet.vgaOn = false;
+#endif
   gSet.tidyBands = s_prefs.getBool("tbands", false);
   gSet.tidyFreeze = s_prefs.getBool("tfreeze", false);
   gSet.hotspot = s_prefs.getBool("hotspot", false);
@@ -100,7 +105,13 @@ void settingsLoad()
 
 void settingsReset()                // every setting back to how it came (PRG held 12 s)
 {
+#ifdef TIDYOS_XIAO
+  int pins = gSet.oledPins; bool on = gSet.oledOn, vga = gSet.vgaOn;     // what's wired to the board hasn't changed:
+  s_prefs.clear();                                                       // VGA must not come on with an inline OLED fitted
+  s_prefs.putInt("opins", pins); s_prefs.putBool("oledon", on); s_prefs.putBool("vga", vga);
+#else
   s_prefs.clear();
+#endif
 }
 
 void settingsSave()
@@ -130,6 +141,9 @@ void settingsSave()
   s_prefs.putBool("oledon", gSet.oledOn);
 #ifdef TIDYOS_VGA_OUT
   s_prefs.putBool("vga", gSet.vgaOn);
+#endif
+#ifdef TIDYOS_XIAO
+  s_prefs.putInt("opins", gSet.oledPins);
 #endif
   s_prefs.putBool("tbands", gSet.tidyBands);
   s_prefs.putBool("tfreeze", gSet.tidyFreeze);
@@ -973,7 +987,7 @@ extern "C" __attribute__((used)) const volatile TidyAppList TIDY_APP_LIST = { "T
 // writes the ticked switches in and a new "stamp" (then fixes the image's checksum and hash). They're applied once
 // per stamp, so switches changed on the board afterwards stay changed until the next install that sets them.
 // bits: 0 SD card, 1 mesh, 2 status light, 3 Shelf messages, 4 GPS search, 5 OLED screen, 6 power saving, 7 VGA
-// (XIAO); "mask" says which bits the flasher set. colors: 0 auto, 2 B&W, 4, 8, or -1 = leave it.
+// (XIAO), 8-9 how the XIAO's OLED is connected (Settings::oledPins); "mask" says which bits the flasher set. colors: 0 auto, 2 B&W, 4, 8, or -1 = leave it.
 struct TidySwitches { char magic[16]; uint32_t stamp; uint32_t bits; uint32_t mask; int32_t colors; };
 extern "C" __attribute__((used)) const volatile TidySwitches TIDY_SWITCHES = { "TIDYPLUS-SWCH-1", 0, 0, 0, -1 };
 
@@ -990,6 +1004,10 @@ static void applyFlasherSwitches()
     pick(4, gSet.gpsOn); pick(5, gSet.oledOn); pick(6, gSet.eco);
 #ifdef TIDYOS_VGA_OUT
     pick(7, gSet.vgaOn);
+#endif
+#ifdef TIDYOS_XIAO
+    if ((m >> 8) & 3) { gSet.oledPins = (b >> 8) & 3; if (gSet.oledPins > 2) gSet.oledPins = 0; }
+    if (gSet.oledOn && gSet.oledPins) gSet.vgaOn = false;     // (they share D2 + D3)
 #endif
     int c = TIDY_SWITCHES.colors;
     if (c == 0 || c == 2 || c == 4 || c == 8) gSet.colors = c;
@@ -2201,11 +2219,40 @@ static void bootScreenRow(Canvas & cv)
           c != 0, c == 0 ? "Auto" : c == 8 ? "8 col" : c == 2 ? "B&W" : "4 col");
 }
 
+#ifdef TIDYOS_XIAO
+bool oledInlineLive();     // oled.cpp: D2 + D3 are powering the OLED right now
+const char * vgaBlocked()
+{
+  if (gSet.oledOn && gSet.oledPins) return "The OLED is inline on D2 + D3. Set it to Wired or OFF first.";
+  if (oledInlineLive()) return "Unplug the inline OLED and restart first: it's on D2 + D3.";
+  return nullptr;
+}
+static int oledWiring() { return gSet.oledOn ? gSet.oledPins + 1 : 0; }     // 0 off, 1 wired, 2 inline, 3 inline V
+void oledCycle()
+{
+  int s = oledWiring() + 1;
+  if (s > 3 || (s > 1 && gSet.vgaOn)) s = 0;         // the inline ones need VGA off
+  gSet.oledOn = s > 0;
+  if (s > 0) gSet.oledPins = s - 1;
+}
+const char * oledChoice() { static const char * n[] = { "OFF", "Wired", "Inline", "Inline V" }; return n[oledWiring()]; }
+const char * oledChoiceNote()
+{
+  static const char * n[] = { "Off: no OLED. Saves ~10 KB",
+                              "On 3V3, GND, SDA D4, SCL D5",
+                              "On D2-D5: GND VCC SCL SDA. No VGA",
+                              "On D2-D5: VCC GND SCL SDA. No VGA" };
+  return oledWiring() == 1 && gSet.vgaOn ? "3V3 GND D4 D5 (inline needs VGA off)" : n[oledWiring()];
+}
+#endif
+
 // the sixth start-up switch: the GPS search on a V4, the board's OLED screen on a V3 (no GPS header there, and
 // every KB counts without PSRAM)
 static void bootRow6(Canvas & cv)
 {
-#if defined(TIDYOS_V3) || defined(TIDYOS_XIAO)
+#if defined(TIDYOS_XIAO)
+  bootRow(cv, 5, "OLED screen", oledChoiceNote(), gSet.oledOn, oledChoice());
+#elif defined(TIDYOS_V3)
   bootRow(cv, 5, "OLED screen", "~10 KB. Off: the board's own screen stays dark", gSet.oledOn);
 #else
   bootRow(cv, 5, "GPS module", "Off: no GPS search (pins 39-42 left alone)", gSet.gpsOn);
@@ -2265,6 +2312,9 @@ static void bootChooser()
 {
   if (s_skipChooser == 0x5EED) { s_skipChooser = 0; return; }
   const int startColors = gSet.colors;
+#ifdef TIDYOS_XIAO
+  const int startWiring = oledWiring();
+#endif
   inputBootGrab(true);
   screenBegin();                         // the browser can show this window right away
   Canvas cv(s_dc);
@@ -2318,7 +2368,11 @@ static void bootChooser()
     }
     if (toggled == 5) {
 #if defined(TIDYOS_V3) || defined(TIDYOS_XIAO)
+#ifdef TIDYOS_XIAO
+      oledCycle();
+#else
       gSet.oledOn = !gSet.oledOn;
+#endif
       settingsSave();
       bootRow6(cv);
       shown = -2;
@@ -2339,11 +2393,18 @@ static void bootChooser()
     }
 #ifdef TIDYOS_XIAO
     if (toggled == 2) {
-      gSet.vgaOn = !gSet.vgaOn;
-      settingsSave();
-      vgaS3SetOn(gSet.vgaOn);
-      bootRow(cv, 2, "VGA monitor", "D0-D3 + D6. Off: the browser only", gSet.vgaOn);
-      shown = -2;
+      const char * no = gSet.vgaOn ? nullptr : vgaBlocked();
+      if (no) {                                  // the OLED has its pins: say so, and leave it off
+        bootStatus(cv, no);
+        shown = -1;                              // (keep the message up: the timer has stopped)
+      } else {
+        gSet.vgaOn = !gSet.vgaOn;
+        settingsSave();
+        vgaS3SetOn(gSet.vgaOn);
+        bootRow(cv, 2, "VGA monitor", "D0-D3 + D6. Off: the browser only", gSet.vgaOn);
+        bootRow6(cv);
+        shown = -2;
+      }
       toggled = -1;
     }
 #endif
@@ -2374,7 +2435,11 @@ static void bootChooser()
     delay(50);
   }
   inputBootGrab(false);
-  if (gSet.colors != startColors) {   // screen mode changed here: set up at power-on
+  bool again = gSet.colors != startColors;     // screen mode changed here: set up at power-on
+#ifdef TIDYOS_XIAO
+  again = again || (oledWiring() != startWiring && (oledWiring() > 1 || startWiring > 1));   // the OLED's pins too
+#endif
+  if (again) {
     s_skipChooser = 0x5EED;
     bootStatus(cv, "Restarting with the new screen...");
     cv.waitCompletion();
