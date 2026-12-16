@@ -1217,7 +1217,7 @@ static void apStart()
   // 15 dBm: reaches a laptop across the room or the next one (11 dBm was too weak for some Windows PCs),
   // still well short of the peaks that can dip the 3.3 V supply
   WiFi.setTxPower(WIFI_POWER_15dBm);
-  WiFi.setSleep(false);
+  netSetSleep(false);
   // plain WPA2 (this IDF's hotspot has no PMF), the usual beacon timing: what Windows drivers and older phones join best
   {
     wifi_config_t cfg;

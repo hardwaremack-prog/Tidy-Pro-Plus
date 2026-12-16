@@ -87,6 +87,9 @@ out['apps'] = [dict(zip(('name', 'bit', 'group', 'full', 'kb'), a)) for a in out
 # what the flasher installs: versions and build date (shown on the page)
 import re, datetime
 cfg = open(os.path.join(root, 'source/TidyOSPro/config.h')).read()
+# each board's own version (a release may rebuild only some boards): from the manifest its updater reads
+for b, m in (('v4', ''), ('v4-mmc', ''), ('v4-r8', '-r8'), ('v3', '-v3'), ('xiao', '-xiao')):
+    if b in out['boards']: out['boards'][b]['version'] = json.load(open(os.path.join(root, f'manifest-pro{m}.json')))['version']
 out['version'] = re.search(r'#define TIDYOS_VERSION "([^"]+)"', cfg).group(1)
 try: out['shelfVersion'] = json.load(open(os.path.join(root, 'shelf/ota/shelf-v4-dual.json')))['version']
 except Exception: out['shelfVersion'] = ''

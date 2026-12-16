@@ -4,6 +4,9 @@
 #include "lwip/dns.h"
 #include <sys/time.h>
 #include <WiFi.h>
+#ifdef TIDYOS_XIAO
+#include "esp_bt.h"
+#endif
 #include <time.h>
 #include "net.h"
 #include "core.h"
@@ -105,6 +108,17 @@ std::string netJoinProblem()
   return std::string(s_gaveUp ? "Gave up: " : "") + reasonText(s_failReason);
 }    // messages were paused to join from the hotspot: back on once settled
 
+// Wi-Fi power saving, set only through here. With Bluetooth running too (the XIAO's keyboard + mouse) the two
+// share one radio and the chip insists on "modem sleep": switching it off there calls abort(), which restarted the
+// XIAO over and over at start-up. So it stays on (the lightest kind) while Bluetooth is up, and off otherwise.
+void netSetSleep(bool nap)
+{
+#ifdef TIDYOS_XIAO
+  if (esp_bt_controller_get_status() != ESP_BT_CONTROLLER_STATUS_IDLE) nap = true;
+#endif
+  WiFi.setSleep(nap ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE);
+}
+
 void netBegin()
 {
   netsLoad();
@@ -114,7 +128,7 @@ void netBegin()
   static std::string host = boardHost();      // unique, so several TidyOS boards can share a Wi-Fi
   WiFi.setHostname(host.c_str());
 #ifdef TIDYOS_HTML5
-  WiFi.setSleep(false);       // power saving makes the hotspot drop joins (and the browser view laggy)
+  netSetSleep(false);         // power saving makes the hotspot drop joins (and the browser view laggy)
 #endif
   WiFi.onEvent([](arduino_event_id_t e, arduino_event_info_t info) {
     static int lastR = -1;

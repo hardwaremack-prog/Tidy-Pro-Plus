@@ -889,16 +889,17 @@ function draw() {
   $('n-tidyos').textContent = full ? 'Full build: field tools + every TidyOS app' : 'Field build: field tools + everyday apps';
   $('appsBox').classList.toggle('off', !on('tidyos'));
   if (PARTS.version) {                                   // what's going on the board, by version
-    const d = PARTS.built ? new Date(PARTS.built + 'T12:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '';
+    const ver = PARTS.boards[board()].version || PARTS.version;   // (a board keeps its version until its own next build)
+    const d = PARTS.built && ver === PARTS.version ? new Date(PARTS.built + 'T12:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '';
     $('verPill').hidden = false;
     const sv = board() === 'v4-mmc' ? PARTS.shelfVersionMmc : PARTS.shelfVersion;
-    $('verPill').innerHTML = `This flasher installs <b>TidyOS Pro ${PARTS.version}</b>` + (sv ? ` and <b>The Shelf ${sv}</b>` : '') + (d ? ` &middot; built ${d}` : '');
-    $('v-tidyos').textContent = 'v' + PARTS.version;
+    $('verPill').innerHTML = `This flasher installs <b>TidyOS Pro ${ver}</b>` + (sv ? ` and <b>The Shelf ${sv}</b>` : '') + (d ? ` &middot; built ${d}` : '');
+    $('v-tidyos').textContent = 'v' + ver;
     $('v-shelf').textContent = sv ? 'v' + sv : '';
     const list = [];
     const swOk = !!(P.tidyos && P.tidyos.swList);
     const swTxt = !$('sw-set').checked ? '' : swOk ? ', your start-up switches' : ", <i>this board's build can't take start-up switches yet</i>";
-    if (on('tidyos')) list.push(`<b>TidyOS Pro ${PARTS.version}</b> (${full ? 'full' : 'field'} build, ${nApps} apps${swTxt})`);
+    if (on('tidyos')) list.push(`<b>TidyOS Pro ${ver}</b> (${full ? 'full' : 'field'} build, ${nApps} apps${swTxt})`);
     if (on('shelf')) list.push(`<b>The Shelf ${sv}</b>${board() === 'v4-mmc' ? ' (V4 MMC)' : ''}`);
     if (on('menu')) list.push('the boot menu');
     $('willInstall').innerHTML = list.length ? 'Will install: ' + list.join(' + ') : 'Nothing ticked to install.';

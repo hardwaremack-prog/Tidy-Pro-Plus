@@ -46,7 +46,8 @@
         "offset": 5767168,
         "size": 2097152,
         "slot": 2097152
-      }
+      },
+      "version": "3.6.22"
     },
     "v4-r8": {
       "flash": 16777216,
@@ -91,7 +92,8 @@
         "offset": 5767168,
         "size": 2097152,
         "slot": 2097152
-      }
+      },
+      "version": "3.6.21"
     },
     "v4-mmc": {
       "flash": 16777216,
@@ -138,7 +140,8 @@
         "offset": 5767168,
         "size": 2097152,
         "slot": 2097152
-      }
+      },
+      "version": "3.6.22"
     },
     "v3": {
       "flash": 8388608,
@@ -168,7 +171,8 @@
         "slot": 3145728,
         "appList": 1206308,
         "swList": 1206276
-      }
+      },
+      "version": "3.6.22"
     },
     "xiao": {
       "flash": 8388608,
@@ -186,17 +190,20 @@
       "tidyos": {
         "path": "firmware/tidyos-pro-xiao.bin",
         "offset": 524288,
-        "size": 3140224,
+        "size": 3140736,
         "slot": 3670016,
-        "appList": 1104336
+        "appList": 1104476,
+        "swList": 1104444
       },
       "tidyosFull": {
         "path": "firmware/tidyos-pro-xiao-full.bin",
         "offset": 524288,
-        "size": 3474976,
+        "size": 3475520,
         "slot": 3670016,
-        "appList": 1287336
-      }
+        "appList": 1287472,
+        "swList": 1287440
+      },
+      "version": "3.6.23"
     }
   },
   "apps": [
@@ -418,8 +425,8 @@
       "kb": 1
     }
   ],
-  "version": "3.6.22",
+  "version": "3.6.23",
   "shelfVersion": "1.21.6",
   "shelfVersionMmc": "1.21.6",
-  "built": "2026-12-12"
+  "built": "2026-12-16"
 }

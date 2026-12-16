@@ -4,6 +4,7 @@
 #include <vector>
 
 void netBegin();                                  // radio on + connect to saved network
+void netSetSleep(bool nap);                         // Wi-Fi power saving (stays on while Bluetooth is up: the XIAO)
 void netConnect(const char * ssid, const char * pass);   // also remembers it (up to 5 networks)
 void netSavedList(std::vector<std::string> & out);      // remembered networks, most recent first
 bool netSavedPassword(const std::string & ssid, std::string & pass);

@@ -500,7 +500,7 @@ static void ecoSet(bool on)
   s_eco = on;
   setCpuFrequencyMhz(on ? 80 : 240);
   bool nap = on && WiFi.status() == WL_CONNECTED && !screenApOn() && !comsUp();
-  if (nap != s_ecoNap) { s_ecoNap = nap; WiFi.setSleep(nap); }
+  if (nap != s_ecoNap) { s_ecoNap = nap; netSetSleep(nap); }
   Serial.printf("[TidyOS] power saving: %s\n", on ? (nap ? "resting (CPU 80 MHz, Wi-Fi naps)" : "resting (CPU 80 MHz)") : "awake (CPU 240 MHz)");
 }
 void ecoPoll()
@@ -519,7 +519,7 @@ void ecoPoll()
   bool quiet = allowed && now - s_ecoTouch > 120000 && now - busyAt > (s_eco ? 0u : 15000u) && now > 180000;
   if (s_eco && (now - s_ecoTouch < 1000 || !allowed || now - busyAt < 500)) ecoSet(false);
   else if (!s_eco && quiet) ecoSet(true);
-  else if (s_eco && s_ecoNap && (screenApOn() || comsUp())) { s_ecoNap = false; WiFi.setSleep(false); }   // the hotspot or mesh came up
+  else if (s_eco && s_ecoNap && (screenApOn() || comsUp())) { s_ecoNap = false; netSetSleep(false); }   // the hotspot or mesh came up
 }
 #else
 void ecoTouch() {}

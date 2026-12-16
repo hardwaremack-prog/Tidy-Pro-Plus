@@ -157,6 +157,15 @@ The ESP32-P4 7" board's boot menu is now a full-size touch menu (big tiles: tap 
 The P4's flash layout changed for the third slot (TidyOS Pro 6 MB, The Shelf 3 MB, extra 3.7 MB, files 16 MB), so
 install it once from the flasher (ESP32-P4 7" touch, dual boot). "Erase" isn't needed: Wi-Fi and the touch set-up stay.
 
+### 3.6.23: the Seeed XIAO ESP32S3 no longer restarts over and over
+
+* The XIAO restarted about 2 seconds into every start ("Should enable WiFi modem sleep when both WiFi and Bluetooth
+  are enabled", then `abort()`). TidyOS Pro keeps Wi-Fi power saving off for a snappier browser desktop, but the XIAO
+  also runs Bluetooth (keyboard + mouse) on the same radio, and the chip insists on Wi-Fi's "modem sleep" then. It now
+  stays on there while Bluetooth is up: at start-up, with the hotspot, and when power saving wakes the board.
+* The XIAO build now has the **Start-up switches** block too (see 3.6.22).
+* Only the XIAO's firmware was rebuilt: nothing changes on the other boards.
+
 ### 3.6.22: pick the start-up switches in the web flasher
 
 * The flasher has a **Start-up switches** section: tick *Set TidyOS Pro's start-up switches*, then choose SD card,
@@ -164,7 +173,7 @@ install it once from the flasher (ESP32-P4 7" touch, dual boot). "Erase" isn't n
   and the screen colours. They're written into TidyOS Pro's image (a `TIDYPLUS-SWCH-1` block, like the app list) with
   a new stamp, and the board takes them once, on its first start after that install. Changing them on the board
   later still sticks. Unticked, the board keeps its own. The flasher remembers your choices.
-* The Heltec V4, V4 MMC and V3 builds have the block; the V4-R8 and XIAO get it with their next build.
+* The Heltec V4, V4 MMC and V3 builds have the block; the XIAO since 3.6.23; the V4-R8 gets it with its next build.
 
 ### 3.6.21: The Shelf's SD driver (uploads no longer fail with error 5)
 
