@@ -178,6 +178,8 @@ install it once from the flasher (ESP32-P4 7" touch, dual boot). "Erase" isn't n
 * **Inline OLED** (new): a 4-pin OLED straight onto the XIAO's D2-D5, no wires. D2 and D3 power it, SCL is D4 and SDA
   D5 ([diagram](docs/oled-inline-tidypro-xiao.png)). It uses two of the VGA pins, so VGA is off with it. *Inline* is for
   screens marked GND VCC SCL SDA, *Inline V* for VCC GND SCL SDA. Set it before fitting the screen. The boot menu shows on it too.
+  Cut the XIAO's other pins flush and keep a 2 mm insulating spacer under the screen, or its back can short on them
+  (the XIAO Inline Case in the 3D-Prints repo has one).
 * VGA + SD card + a *wired* OLED still work together. "Reset settings" keeps what's connected.
 * Only the XIAO's firmware was rebuilt. Compiled, not yet tried on a real XIAO.
 

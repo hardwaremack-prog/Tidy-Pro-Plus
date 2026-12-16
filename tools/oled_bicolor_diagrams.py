@@ -258,13 +258,14 @@ def svg_xiao_inline(app):
             o.append(f'<text x="{sx1 + 74}" y="{y + 7}" fill="{col}" font-size="22" font-weight="700">{lab} on {n}</text>')
         else:
             o.append(f'<circle cx="{px}" cy="{y}" r="9" fill="#0b0f14" stroke="#8ea0b3" stroke-width="3"/>')
-            o.append(f'<text x="{sx1 + 74}" y="{y + 6}" fill="#6b7d90" font-size="17">{n} (nothing)</text>')
+            o.append(f'<text x="{sx1 + 74}" y="{y + 6}" fill="#6b7d90" font-size="17">{n} (cut flush)</text>')
     o.append(f'<text x="{sx1 + 74}" y="{yb - 34}" fill="#cfd8e3" font-size="17" font-weight="700">Seen from UNDERNEATH,</text>')
     o.append(f'<text x="{sx1 + 74}" y="{yb - 10}" fill="#cfd8e3" font-size="17" font-weight="700">USB-C at the top</text>')
     for k, t in enumerate(['Goes by a screen that reads GND VCC SCL SDA. If yours reads VCC GND SCL SDA, it fits the same way: choose "Inline V" instead.',
                            'Check the order printed on the screen first: the wrong setting powers it backwards. The SD card and the LoRa radio still work.',
-                           'D2 and D3 give the screen its power (about 20 mA). Dashed: the XIAO behind it. Trim any pins on its other side so they clear the screen.']):
-        o.append(f'<text x="40" y="{822 + k * 24}" fill="#8ea0b3" font-size="16">{t}</text>')
+                           'Cut EVERY other pin flush (D0, D1, D6 and the whole other side) and keep a 2 mm insulating spacer under the screen, or its back can short on them.',
+                           'D2 and D3 give the screen its power (about 20 mA). Dashed: the XIAO behind it.']):
+        o.append(f'<text x="40" y="{812 + k * 23}" fill="#8ea0b3" font-size="16">{t}</text>')
     o.append('</svg>')
     return '\n'.join(o)
 
