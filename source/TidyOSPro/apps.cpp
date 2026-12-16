@@ -4131,6 +4131,8 @@ public:
   static AppFrame * inst;
 #ifdef TIDYOS_P4
   static const int N = 7, PITCH = 56, BTN_H = 38;
+#elif defined(TIDYOS_XIAO)
+  static const int N = 9, PITCH = 43, BTN_H = 28;        // (9th: Bluetooth)
 #else
   static const int N = 8, PITCH = 49, BTN_H = 34;        // (8th: power saving)
 #endif
@@ -4142,7 +4144,7 @@ public:
 #if defined(TIDYOS_P4)
     static const char * names[N] = { "SD card", "Wireless mesh", "7\" screen", "Touch screen", "OLED sleep", "CPU graph", "Desktop panel" };   // (no LED, OLED or GPS header)
 #elif defined(TIDYOS_XIAO)
-    static const char * names[N] = { "SD card", "Wireless mesh", "VGA monitor", "OLED screen", "OLED sleep", "CPU graph", "Desktop panel", "Power saving" };   // (no LED or GPS header)
+    static const char * names[N] = { "SD card", "Wireless mesh", "VGA monitor", "OLED screen", "OLED sleep", "CPU graph", "Desktop panel", "Power saving", "Bluetooth" };   // (no LED or GPS header)
 #elif defined(TIDYOS_V3)
     static const char * names[N] = { "SD card", "Wireless mesh", "Status light", "OLED screen", "OLED sleep", "CPU graph", "Desktop panel", "Power saving" };   // (a V3 has no GPS header)
 #else
@@ -4225,6 +4227,11 @@ public:
     } else if (i == 7) {
       gSet.eco = !gSet.eco;                     // power saving
       settingsSave();
+#ifdef TIDYOS_XIAO
+    } else if (i == 8) {
+      gSet.btOn = !gSet.btOn;                   // (takes effect at the next start)
+      settingsSave();
+#endif
     } else {
       gSet.tidyPanel = !gSet.tidyPanel;         // the desktop's right-hand panel: TidyOS's or Pro's
       settingsSave();
@@ -4294,6 +4301,11 @@ public:
 #ifndef TIDYOS_P4
     show(7, gSet.eco, "ON", "OFF");
     set(note[7], !gSet.eco ? "Off: always full speed. On: rests when quiet, runs cooler." : ecoActive() ? "Resting now: slower CPU, Wi-Fi naps. Any key or click wakes it." : "Rests after 2 quiet minutes: slower CPU, Wi-Fi naps. Runs cooler.");
+#endif
+#ifdef TIDYOS_XIAO
+    show(8, gSet.btOn, "ON", "OFF");
+    set(note[8], gSet.btOn != inputBluetoothOn() ? "Restart to finish switching Bluetooth." :
+                 gSet.btOn ? "Bluetooth keyboard + mouse. Off: more memory for Wi-Fi." : "Off: no Bluetooth keyboard or mouse. More memory for Wi-Fi.");
 #endif
     char b[80];
     snprintf(b, sizeof(b), "Free memory now: %u KB   (switches are remembered)", (unsigned)(ramFree() / 1024));

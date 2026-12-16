@@ -12,6 +12,7 @@ struct FoundDev {
   bool bonded;
 };
 
+bool inputBluetoothOn();                 // running now (XIAO: its start-up switch)
 void inputBegin();                       // call before the display grabs RAM
 void inputAttach(fabgl::uiApp * app, fabgl::Keyboard * kbd, fabgl::BitmappedDisplayController * dc);
 void inputStartPairScan(int seconds);    // look for new keyboards / mice

@@ -4,6 +4,7 @@
 // Memory that ordinary data can use. (ESP.getFreeHeap() also counts the 32-bit-only part of
 // instruction RAM, which strings, lists and buffers can't use, so it reads too high.)
 inline uint32_t ramFree()    { return heap_caps_get_free_size(MALLOC_CAP_8BIT); }
+inline uint32_t ramInternal() { return heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); }   // the chip's own RAM: all Wi-Fi and Bluetooth can use (PSRAM doesn't help them)
 inline uint32_t ramBiggest() { return heap_caps_get_largest_free_block(MALLOC_CAP_8BIT); }
 inline uint32_t ramLowest()  { return heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT); }
 
@@ -59,6 +60,7 @@ struct Settings {
   bool   ledOn;       // status light on (on by default, like TidyOS 3.6.1)
   bool shelfOn = false;   // Shelf messages over Wi-Fi (start-up switch)
   bool gpsOn = true;      // look for a GPS module on 39-42 at start-up (start-up switch)
+  bool btOn = true;       // XIAO: Bluetooth keyboard + mouse (start-up switch; off gives Wi-Fi the memory and the radio)
   bool oledOn = true;     // the board's own OLED screen (a V3 can switch it off at start-up to save ~10 KB)
   bool oledSleep = true;  // the board's OLED goes off after 5 minutes without a button press
 #ifdef TIDYOS_VGA_OUT

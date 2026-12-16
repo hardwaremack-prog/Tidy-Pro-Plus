@@ -1186,6 +1186,7 @@ static void staPause(bool on)
   }
 }
 bool screenStaPaused() { return s_staPaused; }
+void screenStaResume() { s_staPaused = false; }
 
 static void apStart()
 {
@@ -1282,7 +1283,7 @@ static void apManage()
     static uint32_t emptySince = 0;
     int n = s_ap ? WiFi.softAPgetStationNum() : 0;
     if (n > 0) emptySince = 0; else if (!emptySince) emptySince = now;
-    if (s_ap && !sta && n > 0 && gSet.ssid.length() && now - s_apSince > 5000) staPause(true);
+    if (s_ap && !sta && n > 0 && !netJoining() && gSet.ssid.length() && now - s_apSince > 5000) staPause(true);
     else if (s_staPaused && (n == 0 && now - emptySince > 30000)) staPause(false);   // all gone for 30 s: look again
   }
   // on home Wi-Fi for 30 s and nobody uses the hotspot: close it (it holds memory, and it would sit on the router's
@@ -1438,10 +1439,14 @@ static void screenTask(void *)
         if (!flushOut(s_ws)) break;
       }
       if (s_view && !flushOut(s_ws)) { dropViewer(); Serial.println("[TidyOS] browser stopped receiving"); }
-      else if (s_view && now - lastFrame >= 50 && outPending() == 0) {
+      else if (s_view && outPending() == 0 && now - lastFrame >= (psramFound() && ramInternal() < 14 * 1024 ? 400u : 50u)) {
+        // Chip RAM short (boards with PSRAM): what's sent waits there until the browser has it, so on a weak link
+        // updates at full speed ate all of it (3.6.23 log: 2K left, then the page froze). One small batch at a time
+        // until it's back; the page stays connected.
+        const size_t most = psramFound() && ramInternal() < 14 * 1024 ? 1 : 8000;
         lastFrame = now;
         size_t budget = 0;
-        while (s_view && budget < 8000 && outPending() == 0) {
+        while (s_view && budget < most && outPending() == 0) {
           size_t n = queueChanges();
           if (!n) break;
           budget += n;

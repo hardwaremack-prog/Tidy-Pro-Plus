@@ -82,6 +82,7 @@ void settingsLoad()
   gSet.gpsOn     = s_prefs.getBool("gps", true);
   gSet.oledSleep = s_prefs.getBool("oledslp", true);
   gSet.oledOn    = s_prefs.getBool("oledon", true);
+  gSet.btOn      = s_prefs.getBool("bton", true);
 #ifdef TIDYOS_VGA_OUT
   gSet.vgaOn     = s_prefs.getBool("vga", true);
 #endif
@@ -139,6 +140,7 @@ void settingsSave()
   s_prefs.putBool("gps", gSet.gpsOn);
   s_prefs.putBool("oledslp", gSet.oledSleep);
   s_prefs.putBool("oledon", gSet.oledOn);
+  s_prefs.putBool("bton", gSet.btOn);
 #ifdef TIDYOS_VGA_OUT
   s_prefs.putBool("vga", gSet.vgaOn);
 #endif
@@ -593,7 +595,7 @@ bool ramFreeForJoin()
   bool msgs = msgPause();
   fileServerPause();
   vTaskDelay(pdMS_TO_TICKS(300));
-  Serial.printf("[TidyOS] joining Wi-Fi: freed %dK first, RAM %uK\n", ((int)ramFree() - (int)before) / 1024, (unsigned)(ramFree() / 1024));
+  Serial.printf("[TidyOS] joining Wi-Fi: freed %dK first, RAM %uK, chip RAM %uK\n", ((int)ramFree() - (int)before) / 1024, (unsigned)(ramFree() / 1024), (unsigned)(ramInternal() / 1024));
   return msgs;
 }
 static void taskbarRepaint() { if (s_deskCtl) s_deskCtl->repaint(Rect(0, SCREEN_H - 20, SCREEN_W - 1, SCREEN_H - 1)); }
@@ -987,7 +989,8 @@ extern "C" __attribute__((used)) const volatile TidyAppList TIDY_APP_LIST = { "T
 // writes the ticked switches in and a new "stamp" (then fixes the image's checksum and hash). They're applied once
 // per stamp, so switches changed on the board afterwards stay changed until the next install that sets them.
 // bits: 0 SD card, 1 mesh, 2 status light, 3 Shelf messages, 4 GPS search, 5 OLED screen, 6 power saving, 7 VGA
-// (XIAO), 8-9 how the XIAO's OLED is connected (Settings::oledPins); "mask" says which bits the flasher set. colors: 0 auto, 2 B&W, 4, 8, or -1 = leave it.
+// (XIAO), 8-9 how the XIAO's OLED is connected (Settings::oledPins), 10 Bluetooth (XIAO); "mask" says which bits the
+// flasher set. colors: 0 auto, 2 B&W, 4, 8, or -1 = leave it.
 struct TidySwitches { char magic[16]; uint32_t stamp; uint32_t bits; uint32_t mask; int32_t colors; };
 extern "C" __attribute__((used)) const volatile TidySwitches TIDY_SWITCHES = { "TIDYPLUS-SWCH-1", 0, 0, 0, -1 };
 
@@ -1003,7 +1006,7 @@ static void applyFlasherSwitches()
     pick(0, gSet.sdOn); pick(1, gSet.meshOn); pick(2, gSet.ledOn); pick(3, gSet.shelfOn);
     pick(4, gSet.gpsOn); pick(5, gSet.oledOn); pick(6, gSet.eco);
 #ifdef TIDYOS_VGA_OUT
-    pick(7, gSet.vgaOn);
+    pick(7, gSet.vgaOn); pick(10, gSet.btOn);
 #endif
 #ifdef TIDYOS_XIAO
     if ((m >> 8) & 3) { gSet.oledPins = (b >> 8) & 3; if (gSet.oledPins > 2) gSet.oledPins = 0; }
@@ -1254,8 +1257,9 @@ public:
         netTick();
         cpuSample();
         gHeapSnap = ramFree(); gMinHeapSnap = ramLowest();
-        if (m_tick % 300 == 0) Serial.printf("[TidyOS] still running: up %us, free RAM %uK (biggest %uK), %s, hotspot devices %d, browser %s\n",
+        if (m_tick % 300 == 0) Serial.printf("[TidyOS] still running: up %us, free RAM %uK (biggest %uK), chip RAM %uK (lowest %uK), %s, hotspot devices %d, browser %s\n",
                                              (unsigned)(millis() / 1000), (unsigned)(gHeapSnap / 1024), (unsigned)(ramBiggest() / 1024),
+                                             (unsigned)(ramInternal() / 1024), (unsigned)(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024),
                                              WiFi.status() == WL_CONNECTED ? "on home Wi-Fi" : "not on home Wi-Fi",
                                              screenApOn() ? WiFi.softAPgetStationNum() : 0, screenViewer() ? "on" : "off");
         if (m_tick % 50 == 0) repaint(Rect(0, SCREEN_H - BAR_H, SCREEN_W - 1, SCREEN_H - 1));   // the whole bar every 5 s
@@ -2181,10 +2185,15 @@ static void memLog(const char * step)
 // for this boot. Boots by itself after a countdown, so a restart with nobody watching still
 // comes up. Click anything (or press a key) to stop the countdown.
 static const int BW_X = 130, BW_Y = 12, BW_W = 380, BW_H = 452;
+#ifdef TIDYOS_XIAO
+static const int BOOT_ROWS = 7, BOOT_PITCH = 48;      // (7th: Bluetooth)
+#else
+static const int BOOT_ROWS = 6, BOOT_PITCH = 50;
+#endif
 
 static void bootRow(Canvas & cv, int i, const char * name, const char * note, bool on, const char * valText = nullptr)
 {
-  int y = BW_Y + 40 + i * 50;
+  int y = BW_Y + 40 + i * BOOT_PITCH;
   cv.setBrushColor(T.win);
   cv.fillRectangle(BW_X + 1, y - 4, BW_X + BW_W - 2, y + 44);
   cv.setPenColor(T.text);
@@ -2259,6 +2268,13 @@ static void bootRow6(Canvas & cv)
 #endif
 }
 
+#ifdef TIDYOS_XIAO
+static void bootRow7(Canvas & cv)
+{
+  bootRow(cv, 6, "Bluetooth", "Keyboard + mouse. Off: more memory for Wi-Fi", gSet.btOn);
+}
+#endif
+
 static void bootDraw(Canvas & cv)
 {
   cv.setBrushColor(T.desk);
@@ -2284,6 +2300,9 @@ static void bootDraw(Canvas & cv)
   bootRow(cv, 4, "Shelf messages", "~9 KB. Chat with your Shelves on Wi-Fi", gSet.shelfOn);
 #ifdef TIDYOS_V4
   bootRow6(cv);
+#endif
+#ifdef TIDYOS_XIAO
+  bootRow7(cv);
 #endif
   // Boot button, and Update next to it
   int bx = BW_X + BW_W / 2 - 80, by = BW_Y + BW_H - 70;
@@ -2336,8 +2355,8 @@ static void bootChooser()
     int x, y;
     if (inputBootClick(x, y)) {
       timer = false;
-      for (int i = 0; i < 6; ++i) {
-        int ry = BW_Y + 40 + i * 50;
+      for (int i = 0; i < BOOT_ROWS; ++i) {
+        int ry = BW_Y + 40 + i * BOOT_PITCH;
         if (x >= BW_X && x < BW_X + BW_W && y >= ry - 4 && y < ry + 44) toggled = i;
       }
       int bx = BW_X + BW_W / 2 - 80, by = BW_Y + BW_H - 70;
@@ -2355,7 +2374,7 @@ static void bootChooser()
     int k;
     while ((k = inputBootKey()) >= 0) {
       timer = false;
-      if (k >= 0x1E && k <= 0x23) toggled = k - 0x1E;        // keys 1 to 6
+      if (k >= 0x1E && k < 0x1E + BOOT_ROWS) toggled = k - 0x1E;        // keys 1 to 6 (7)
       if (k == 0x28 || k == 0x58) boot = true;                // Enter
     }
     if (toggled == 3) {                          // Auto -> 4 colours -> 8 colours -> black & white -> Auto
@@ -2392,6 +2411,13 @@ static void bootChooser()
       toggled = -1;
     }
 #ifdef TIDYOS_XIAO
+    if (toggled == 6) {
+      gSet.btOn = !gSet.btOn;
+      settingsSave();
+      bootRow7(cv);
+      shown = -2;
+      toggled = -1;
+    }
     if (toggled == 2) {
       const char * no = gSet.vgaOn ? nullptr : vgaBlocked();
       if (no) {                                  // the OLED has its pins: say so, and leave it off
@@ -2438,15 +2464,16 @@ static void bootChooser()
   bool again = gSet.colors != startColors;     // screen mode changed here: set up at power-on
 #ifdef TIDYOS_XIAO
   again = again || (oledWiring() != startWiring && (oledWiring() > 1 || startWiring > 1));   // the OLED's pins too
+  again = again || gSet.btOn != inputBluetoothOn();   // Bluetooth starts (or not) at power-on
 #endif
   if (again) {
     s_skipChooser = 0x5EED;
-    bootStatus(cv, "Restarting with the new screen...");
+    bootStatus(cv, gSet.colors != startColors ? "Restarting with the new screen..." : "Restarting to apply the switches...");
     cv.waitCompletion();
     delay(600);
     ESP.restart();
   }
-  Serial.printf("[TidyOS] start-up switches: SD %s, mesh %s, light %s, shelf %s, GPS %s, OLED %s, colours %d\n", gSet.sdOn ? "on" : "off", gSet.meshOn ? "on" : "off", gSet.ledOn ? "on" : "off", gSet.shelfOn ? "on" : "off", gSet.gpsOn ? "on" : "off", gSet.oledOn ? "on" : "off", gSet.colors);
+  Serial.printf("[TidyOS] start-up switches: SD %s, mesh %s, light %s, shelf %s, GPS %s, OLED %s, Bluetooth %s, colours %d\n", gSet.sdOn ? "on" : "off", gSet.meshOn ? "on" : "off", gSet.ledOn ? "on" : "off", gSet.shelfOn ? "on" : "off", gSet.gpsOn ? "on" : "off", gSet.oledOn ? "on" : "off", inputBluetoothOn() ? "on" : "off", gSet.colors);
 }
 #endif
 

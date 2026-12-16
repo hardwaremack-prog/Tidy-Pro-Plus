@@ -158,6 +158,18 @@ The ESP32-P4 7" board's boot menu is now a full-size touch menu (big tiles: tap 
 The P4's flash layout changed for the third slot (TidyOS Pro 6 MB, The Shelf 3 MB, extra 3.7 MB, files 16 MB), so
 install it once from the flasher (ESP32-P4 7" touch, dual boot). "Erase" isn't needed: Wi-Fi and the touch set-up stay.
 
+### 3.6.25: a Bluetooth switch for the XIAO, and Connect isn't cancelled any more
+
+* **Bluetooth** has its own switch on the XIAO: in the flasher's Start-up switches, on the start-up screen (7) and in
+  Switches (after a restart). Off, the memory and radio time it used go to Wi-Fi. It's on unless you untick it.
+* **Joining home Wi-Fi from the hotspot**: one second after Connect, the "someone is on the hotspot, stop looking for
+  Wi-Fi" rule cancelled the join. It now leaves a join alone for its 45 seconds.
+* When the chip's own RAM runs short, the browser screen slows down instead of using up what's left.
+* The log shows each network's signal strength in a scan, the signal when a join fails, and "chip RAM" (the part Wi-Fi
+  uses; "free RAM" is mostly PSRAM).
+* Built for the XIAO, the Heltec V3 and the Heltec V4 / V4 MMC (Bluetooth is already off for good on the Heltecs). The V4-R8
+  and the ESP32-P4 get the fixes with their next build.
+
 ### 3.6.24: choose what's connected to the XIAO (VGA, SD card, OLED)
 
 * **The gate**: the flasher's Start-up switches now ask what's connected to a XIAO: SD card, VGA monitor, and the OLED

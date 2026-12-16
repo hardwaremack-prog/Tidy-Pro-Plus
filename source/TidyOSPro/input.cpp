@@ -927,14 +927,29 @@ void inputWebReleaseAll()
 
 #if defined(TIDYOS_HTML5) && !defined(TIDYOS_XIAO)
 static const bool s_bleOn = false;
+#elif defined(TIDYOS_XIAO)
+static bool s_bleOn = true;      // the Bluetooth start-up switch (inputBegin)
 #else
 static const bool s_bleOn = true;
 #endif
+#ifdef TIDYOS_XIAO
+#define BLE_OFF "Bluetooth is off: switch it on in Switches, then restart"
+#else
+#define BLE_OFF "Bluetooth is off in the HTML5 edition - your browser is the keyboard and mouse"
+#endif
+bool inputBluetoothOn() { return s_bleOn; }
 
 void inputBegin()
 {
   s_mouse.X = SCREEN_W / 2;
   s_mouse.Y = SCREEN_H / 2;
+#ifdef TIDYOS_XIAO
+  // The Bluetooth switch. The browser has its own keyboard and mouse, so without Bluetooth ones it's best off: it takes
+  // a big piece of the chip's own RAM, which Wi-Fi needs, and shares Wi-Fi's radio (Wi-Fi's power saving has to stay on).
+  s_bleOn = gSet.btOn;
+  if (!s_bleOn) esp_bt_controller_mem_release(ESP_BT_MODE_BTDM);      // (for good: back on takes a restart)
+  Serial.printf("[TidyOS] Bluetooth %s, chip RAM %uK\n", s_bleOn ? "on" : "off", (unsigned)(ramInternal() / 1024));
+#endif
   if (!s_bleOn) { s_status = "Keyboard and mouse: your web browser"; return; }
 #if TIDY_BLE
   NimBLEDevice::init("TidyOS");
@@ -973,7 +988,7 @@ void inputAttach(uiApp * app, Keyboard * kbd, BitmappedDisplayController * dc)
 #if TIDY_BLE
 void inputStartPairScan(int seconds)
 {
-  if (!s_bleOn) { s_status = "Bluetooth is off in the HTML5 edition - your browser is the keyboard and mouse"; return; }
+  if (!s_bleOn) { s_status = BLE_OFF; return; }
   {
     std::lock_guard<std::mutex> lk(s_lock);
     s_found.clear();
@@ -1007,7 +1022,7 @@ void inputPair(int i) { if (s_bleOn) s_pendingIdx = i; }
 
 void inputForgetAll()
 {
-  if (!s_bleOn) { s_status = "Bluetooth is off in the HTML5 edition - your browser is the keyboard and mouse"; return; }
+  if (!s_bleOn) { s_status = BLE_OFF; return; }
   {
     std::lock_guard<std::mutex> lk(s_lock);
     for (auto c : s_conns) if (c->client) c->client->disconnect();
