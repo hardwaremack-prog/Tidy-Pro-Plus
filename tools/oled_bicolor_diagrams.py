@@ -186,7 +186,7 @@ def svg_xiao(app):
     spx = lambda k: sx + 95 + k * 48
     o = head(W, H, f'Bi-color OLED screen → {a["name"]} on a Seeed XIAO ESP32S3',
              ['Four wires: GND to GND, VCC to 3V3, SCL to D5, SDA to D4. Found by itself on the next start.',
-              'Same pins with or without the Wio-SX1262 LoRa board stacked underneath.'])
+              'LoRa board on top? Still solder to the XIAO (the lower board): the LoRa board\'s own hole above D4 is RF-SW, not D4.'])
     module(o, sx, sy, sw, sh, [c[0] for c in sd], spx, *a['xiao'])
     # board
     o.append(f'<rect x="{xb}" y="{yb}" width="{wb}" height="{hb}" rx="18" fill="#141a22" stroke="#3a4a5c" stroke-width="3"/>')
@@ -195,7 +195,7 @@ def svg_xiao(app):
     o.append(f'<rect x="{xb + wb / 2 - 50}" y="{yb + 160}" width="100" height="150" rx="6" fill="#b9c0c8" stroke="#7d8793" stroke-width="3"/>')
     o.append(f'<text x="{xb + wb / 2}" y="{yb + 230}" fill="#2a2f36" font-size="17" font-weight="700" text-anchor="middle">XIAO</text>')
     o.append(f'<text x="{xb + wb / 2}" y="{yb + 252}" fill="#2a2f36" font-size="15" font-weight="700" text-anchor="middle">ESP32S3</text>')
-    o.append(f'<text x="{xb + wb / 2}" y="{yb + hb - 22}" fill="#6b7d90" font-size="13" text-anchor="middle">top side, USB-C up</text>')
+    o.append(f'<text x="{xb + wb / 2}" y="{yb + hb - 22}" fill="#6b7d90" font-size="13" text-anchor="middle">the XIAO itself, top side, USB-C up</text>')
     used = {(c[3], c[4]): c[2] for c in sd}
     for side, names, x, tx, anc in (('L', L, lx, lx + 22, 'start'), ('R', R, rx, rx - 22, 'end')):
         for i, n in enumerate(names):
